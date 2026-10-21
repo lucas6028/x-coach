@@ -30,7 +30,7 @@ they are committed before the first generation call.
 | generator | the LLM that writes the coaching answer |
 | judge | a second LLM, used only for the secondary measures (claim splitting, entailment, decoy labels) |
 | 1-hop / 2-hop | KG nodes one edge / two edges away from the fault's node |
-| shared layer | the KG's Cause, Cue and Risk nodes, shared across movements (`src/knowledge/kg_schema.py`); a 2-hop path through it can reach another movement's fault |
+| shared layer | the KG's Cause, Cue, Risk and QualityDimension nodes, tagged `movement = shared` and shared across movements (`src/knowledge/kg_schema.py`); a 2-hop path through it can reach another movement's fault |
 | case | one test-split squat video with at least one detection of severity > 0; the inference unit, n = 30 |
 | item | one (case, question) pair |
 | decoy fault | a squat fault the detector did not report on this case, named in question Q3 to probe fabrication |
@@ -111,8 +111,8 @@ production, both applied identically in every arm:
 | arm | what it represents | knowledge block, per detected fault |
 | --- | --- | --- |
 | `facts_only` | no retrieval; the generator's own knowledge | none |
-| `kg1` | the KG as it runs today: a 1-hop lookup table | causes, risks and corrective cues from `retrieve_graph_context(<KG name>, hops=1, max_seeds=3, movement="Squat")`, bucketed by `summarize_seed` exactly as in production, rendered as three lines |
-| `rag` | lexical RAG alone | top 3 passages from `query_vector_db(<RAG query>, top_k=3)`, each cut at 600 characters |
+| `kg1` | the KG as it runs today: a 1-hop lookup table | causes, risks and corrective cues from `retrieve_graph_context(<KG name>, hops=1, max_seeds=3, movement="Squat")`, bucketed by `summarize_seed` and capped at four names per bucket, exactly what production's chat prompt receives (`summaryCategory`, `frontend/src/lib/retrieval.ts`), rendered as three lines |
+| `rag` | lexical RAG alone | top 3 passages from `query_vector_db(<RAG query>, top_k=3)`, each with whitespace collapsed to single spaces, then cut at 600 characters |
 | `kg1_rag` | both | the `kg1` block followed by the `rag` block, each byte-identical to its own arm |
 | `kg2_rag` | both plus the second hop | the `kg1_rag` block followed by up to 15 2-hop paths |
 
@@ -362,14 +362,21 @@ Planned artifacts, under `data/ablation/kg_rag/`:
 ```text
 detections/{test,val}/*.json        # fresh detector output, --no-retrieval
 cases.json                          # manifest: ids, primary fault, decoy, detector commit, seed
-contexts/<case>/<arm>.txt           # full system prompt per arm
+contexts/{test,val}/<case>/context.json  # facts, sections, prompts, questions, coverage
+contexts/{test,val}/<case>/<arm>.txt    # full system prompt per arm
+contexts/stores.json                # SHA-256 of the KG file and the vector DB files
 context_checks.json                 # facts-identity, nesting and non-empty gates
 answers.jsonl                       # every generation call: request hash, provider, finish_reason, text
 rater_sheet_{1,2}.csv               # blinded, stripped, per-rater order
+calibration_sheet.csv               # the 20 calibration answers, never analysed
+decoy_sheet.csv                     # Q3 answers for the author, blinded
 blind_key.json                      # id → (case, question, arm); author only
+export_gates.json                   # generation-complete and blinding-residue gates
 ratings_{1,2}.csv                   # returned by raters
 decoy_labels_{author,judge}.csv
 judge_claims.jsonl
+claim_sample_author.csv             # judge-validity sample; the author fills the label column
+claim_sample_key.json               # claim id → (answer, judge label); author does not open it
 summary.json                        # every gate, contrast and secondary
 ```
 
