@@ -16,8 +16,9 @@ function pickMime(): string {
 // A keyframe at least this often in the recording. The analysis reads the clip by SEEKING to each
 // frame (lib/poseExtract's sampleFrames), and a seek decodes forward from the previous keyframe —
 // so its cost grows with the distance to that keyframe. Left alone, Chrome's recorder emits about
-// one keyframe per 100 frames: measured on a 10 s recording, 2 keyframes and 56 ms per seek,
-// against 19 keyframes and 16 ms per seek with this set, for a file 10% larger. Chromium 113+;
+// one keyframe per 100 frames. Measured on a 20 s squat recording (Heavy tier, desktop Edge):
+// 6 → 39 keyframes, ~293 → ~80 ms per seek, whole analysis 107 s → 45 s, file 29% larger
+// (PR #99). Chromium 113+;
 // browsers that do not know the option ignore it (it is an unknown dictionary member to them).
 const KEYFRAME_INTERVAL_MS = 500;
 
