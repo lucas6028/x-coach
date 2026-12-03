@@ -19,6 +19,7 @@ import {
   fireWeb,
   type Point,
 } from "../lib/webslinger/engine";
+import { smoothFaceLandmarks } from "../lib/webslinger/headPose";
 import {
   loadLeaderboard,
   saveScore,
@@ -133,17 +134,7 @@ export default function WebSlinger() {
       const landmarks = landmarker.detectForVideo(video, now).landmarks?.[0] ?? null;
       const detectedFace = extractFaceLandmarks(landmarks);
       if (detectedFace) {
-        const smoothPoint = (previous: Point | undefined, next: Point): Point =>
-          previous
-            ? { x: previous.x + (next.x - previous.x) * 0.5, y: previous.y + (next.y - previous.y) * 0.5 }
-            : next;
-        current.face = {
-          nose: smoothPoint(current.face?.nose, detectedFace.nose),
-          leftEye: smoothPoint(current.face?.leftEye, detectedFace.leftEye),
-          rightEye: smoothPoint(current.face?.rightEye, detectedFace.rightEye),
-          leftEar: smoothPoint(current.face?.leftEar, detectedFace.leftEar),
-          rightEar: smoothPoint(current.face?.rightEar, detectedFace.rightEar),
-        };
+        current.face = smoothFaceLandmarks(current.face, detectedFace);
         current.lastFaceAt = now;
       } else if (now - current.lastFaceAt > 220) {
         current.face = null;
@@ -184,6 +175,7 @@ export default function WebSlinger() {
           traces: current.state.traces,
           wrists: current.wrists,
           face: current.face,
+          video,
         },
         canvas.width,
         canvas.height
