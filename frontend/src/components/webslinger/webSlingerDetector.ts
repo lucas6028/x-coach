@@ -1,40 +1,84 @@
 import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import type { WebTarget, WebTrace, Point } from "../../lib/webslinger/engine";
+import {
+  cylinderStrips,
+  estimateHeadPose,
+  type FaceLandmarks,
+  type HeadPose,
+} from "../../lib/webslinger/headPose";
 
 export { createPoseLandmarker } from "../poseLandmarker";
+export type { FaceLandmarks } from "../../lib/webslinger/headPose";
 
 export type WebSlingerScene = {
   targets: WebTarget[];
   traces: WebTrace[];
   wrists: (Point | null)[];
   face: FaceLandmarks | null;
-};
-
-export type FaceLandmarks = {
-  nose: Point;
-  leftEye: Point;
-  rightEye: Point;
-  leftEar: Point;
-  rightEar: Point;
+  /** The live camera frame. The mask borrows its light and shadow so it sits in the room. */
+  video?: HTMLVideoElement | null;
 };
 
 const mirrorX = (x: number, width: number) => (1 - x) * width;
 const clamp01 = (value: number) => Math.max(0, Math.min(1, value));
 const easeOutCubic = (value: number) => 1 - Math.pow(1 - clamp01(value), 3);
-const PHOTOGRAPHIC_MASK_SRC = "/assets/web-slinger/spider-mask-photo.jpg";
 
-let photographicMask: HTMLImageElement | null = null;
+// An all-fabric head texture cut from a photographed mask (see ATTRIBUTION.md): the head is
+// levelled and centred, and everything around it is filled with fabric so the texture can
+// wrap past the silhouette when the head turns.
+const MASK_TEXTURE_SRC = "/assets/web-slinger/spider-mask-texture.jpg";
+const TEXTURE_CENTER_V = 0.4968;
+const TEXTURE_HALF_V = 0.3878;
+const TEXTURE_OVERSCAN = 1.2;
+const STRIP_COUNT = 36;
+const SHADE_SIZE = 12;
 
-function getPhotographicMask(): HTMLImageElement | null {
+// The photographed head's outline, as shares of its half-width and half-height.
+const HOOD_OUTLINE: ReadonlyArray<readonly [number, number]> = [
+  [0, -1], [0.3, -0.95], [0.55, -0.835], [0.775, -0.669], [0.925, -0.488], [0.985, -0.322],
+  [1, -0.157], [0.985, 0.041], [0.925, 0.24], [0.81, 0.471], [0.7, 0.736], [0.6, 0.868],
+  [0.35, 0.974], [0, 1], [-0.35, 0.974], [-0.6, 0.868], [-0.7, 0.736], [-0.81, 0.471],
+  [-0.925, 0.24], [-0.985, 0.041], [-1, -0.157], [-0.985, -0.322], [-0.925, -0.488],
+  [-0.775, -0.669], [-0.55, -0.835], [-0.3, -0.95],
+];
+
+let maskTexture: HTMLImageElement | null = null;
+
+function getMaskTexture(): HTMLImageElement | null {
   if (typeof Image === "undefined") return null;
-  if (!photographicMask) {
-    photographicMask = new Image();
-    photographicMask.decoding = "async";
-    photographicMask.src = PHOTOGRAPHIC_MASK_SRC;
+  if (!maskTexture) {
+    maskTexture = new Image();
+    maskTexture.decoding = "async";
+    maskTexture.src = MASK_TEXTURE_SRC;
   }
-  return photographicMask.complete && photographicMask.naturalWidth > 0
-    ? photographicMask
-    : null;
+  return maskTexture.complete && maskTexture.naturalWidth > 0 ? maskTexture : null;
+}
+
+type MaskLayers = {
+  head: HTMLCanvasElement;
+  headCtx: CanvasRenderingContext2D;
+  matte: HTMLCanvasElement;
+  matteCtx: CanvasRenderingContext2D;
+  shade: HTMLCanvasElement;
+  shadeCtx: CanvasRenderingContext2D;
+};
+
+let maskLayers: MaskLayers | null = null;
+
+function getMaskLayers(): MaskLayers | null {
+  if (maskLayers) return maskLayers;
+  if (typeof document === "undefined") return null;
+  const head = document.createElement("canvas");
+  const matte = document.createElement("canvas");
+  const shade = document.createElement("canvas");
+  shade.width = SHADE_SIZE;
+  shade.height = SHADE_SIZE;
+  const headCtx = head.getContext("2d");
+  const matteCtx = matte.getContext("2d");
+  const shadeCtx = shade.getContext("2d", { willReadFrequently: true });
+  if (!headCtx || !matteCtx || !shadeCtx) return null;
+  maskLayers = { head, headCtx, matte, matteCtx, shade, shadeCtx };
+  return maskLayers;
 }
 
 type CanvasPoint = { x: number; y: number };
@@ -45,332 +89,250 @@ export function extractFaceLandmarks(
   landmarks: NormalizedLandmark[] | null
 ): FaceLandmarks | null {
   if (!landmarks) return null;
+  const reliable = (index: number) => (landmarks[index]?.visibility ?? 1) >= 0.35;
+  // Side-on, the far eye and ear are hidden but still predicted. Keep the hood on as long as
+  // the nose and one eye and one ear are trustworthy, or the back of the head shows.
+  if (
+    !reliable(FACE_INDICES.nose) ||
+    !(reliable(FACE_INDICES.leftEye) || reliable(FACE_INDICES.rightEye)) ||
+    !(reliable(FACE_INDICES.leftEar) || reliable(FACE_INDICES.rightEar))
+  ) {
+    return null;
+  }
   const points = Object.entries(FACE_INDICES).map(([key, index]) => {
     const landmark = landmarks[index];
-    return [
-      key,
-      landmark && (landmark.visibility ?? 1) >= 0.35
-        ? { x: landmark.x, y: landmark.y }
-        : null,
-    ] as const;
+    return [key, landmark ? { x: landmark.x, y: landmark.y } : null] as const;
   });
   if (points.some(([, point]) => point === null)) return null;
   return Object.fromEntries(points) as FaceLandmarks;
 }
 
-function drawEyeLens(
-  ctx: CanvasRenderingContext2D,
-  center: CanvasPoint,
-  width: number,
-  height: number,
-  direction: -1 | 1
-): void {
-  ctx.save();
-  ctx.translate(center.x, center.y);
-  ctx.rotate(direction * -0.08);
-  ctx.scale(direction, 1);
-
-  const lens = new Path2D();
-  lens.moveTo(-width * 0.45, -height * 0.18);
-  lens.bezierCurveTo(-width * 0.18, -height * 0.42, width * 0.19, -height * 0.63, width * 0.48, -height * 0.48);
-  lens.bezierCurveTo(width * 0.54, -height * 0.05, width * 0.38, height * 0.42, -width * 0.34, height * 0.56);
-  lens.bezierCurveTo(-width * 0.48, height * 0.24, -width * 0.5, height * 0.02, -width * 0.45, -height * 0.18);
-  lens.closePath();
-
-  // A deep offset shadow and layered bevel make the frames feel attached to the suit.
-  ctx.save();
-  ctx.translate(direction * width * 0.025, height * 0.06);
-  ctx.fillStyle = "rgba(0,0,0,0.52)";
-  ctx.filter = `blur(${Math.max(1, width * 0.025)}px)`;
-  ctx.fill(lens);
-  ctx.restore();
-
-  ctx.lineJoin = "round";
-  ctx.fillStyle = "#080a0d";
-  ctx.strokeStyle = "#030405";
-  ctx.lineWidth = Math.max(4, width * 0.13);
-  ctx.fill(lens);
-  ctx.stroke(lens);
-
-  const pearl = ctx.createLinearGradient(-width * 0.4, -height * 0.55, width * 0.38, height * 0.5);
-  pearl.addColorStop(0, "#ffffff");
-  pearl.addColorStop(0.32, "#dce8eb");
-  pearl.addColorStop(0.72, "#aebfc3");
-  pearl.addColorStop(1, "#f9ffff");
-  ctx.fillStyle = pearl;
-  ctx.strokeStyle = "rgba(116,132,138,0.95)";
-  ctx.lineWidth = Math.max(1.5, width * 0.035);
-  ctx.fill(lens);
-  ctx.stroke(lens);
-
-  ctx.save();
-  ctx.clip(lens);
-  ctx.strokeStyle = "rgba(76,96,102,0.28)";
-  ctx.lineWidth = Math.max(0.55, width * 0.009);
-  const mesh = Math.max(3, width * 0.075);
-  for (let x = -width; x < width; x += mesh) {
-    ctx.beginPath();
-    ctx.moveTo(x, -height);
-    ctx.lineTo(x + height * 0.72, height);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(x, -height);
-    ctx.lineTo(x - height * 0.72, height);
-    ctx.stroke();
+function hoodPath(halfWidth: number, halfHeight: number): Path2D {
+  const path = new Path2D();
+  const count = HOOD_OUTLINE.length;
+  const at = (index: number): CanvasPoint => {
+    const [x, y] = HOOD_OUTLINE[(index + count) % count];
+    return { x: x * halfWidth, y: y * halfHeight };
+  };
+  const between = (a: CanvasPoint, b: CanvasPoint): CanvasPoint => ({
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2,
+  });
+  const start = between(at(-1), at(0));
+  path.moveTo(start.x, start.y);
+  for (let index = 0; index < count; index += 1) {
+    const corner = at(index);
+    const end = between(corner, at(index + 1));
+    path.quadraticCurveTo(corner.x, corner.y, end.x, end.y);
   }
+  path.closePath();
+  return path;
+}
 
-  const reflection = ctx.createRadialGradient(-width * 0.24, -height * 0.38, 0, -width * 0.24, -height * 0.38, width * 0.42);
-  reflection.addColorStop(0, "rgba(255,255,255,0.8)");
-  reflection.addColorStop(0.35, "rgba(255,255,255,0.22)");
-  reflection.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = reflection;
-  ctx.fillRect(-width, -height, width * 2, height * 2);
-  ctx.restore();
-
-  ctx.strokeStyle = "rgba(112,124,130,0.9)";
-  ctx.lineWidth = Math.max(1, width * 0.022);
-  ctx.stroke(lens);
-  ctx.restore();
+/**
+ * Reads the light on the player's real face into a tiny blurred greyscale map centred on
+ * mid-grey, and returns how bright the room is (0..1). Null when the frame can't be read.
+ */
+function captureFaceShading(
+  layers: MaskLayers,
+  video: HTMLVideoElement,
+  pose: HeadPose,
+  size: number,
+  width: number
+): number | null {
+  const ctx = layers.shadeCtx;
+  try {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, SHADE_SIZE, SHADE_SIZE);
+    // The canvas is mirrored relative to the camera frame, so sample the flipped region.
+    ctx.setTransform(-1, 0, 0, 1, SHADE_SIZE, 0);
+    ctx.drawImage(
+      video,
+      width - (pose.x + size / 2),
+      pose.y - size / 2,
+      size,
+      size,
+      0,
+      0,
+      SHADE_SIZE,
+      SHADE_SIZE
+    );
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const image = ctx.getImageData(0, 0, SHADE_SIZE, SHADE_SIZE);
+    const data = image.data;
+    const luminance = new Float32Array(SHADE_SIZE * SHADE_SIZE);
+    const middle = (SHADE_SIZE - 1) / 2;
+    const faceX = (SHADE_SIZE * pose.width) / size / 2;
+    const faceY = (SHADE_SIZE * pose.height) / size / 2;
+    let sum = 0;
+    let samples = 0;
+    for (let index = 0; index < luminance.length; index += 1) {
+      const value =
+        (0.299 * data[index * 4] + 0.587 * data[index * 4 + 1] + 0.114 * data[index * 4 + 2]) / 255;
+      luminance[index] = value;
+      const x = ((index % SHADE_SIZE) - middle) / faceX;
+      const y = (Math.floor(index / SHADE_SIZE) - middle) / faceY;
+      if (Math.hypot(x, y) < 0.5) {
+        sum += value;
+        samples += 1;
+      }
+    }
+    if (samples === 0) return null;
+    const mean = sum / samples;
+    for (let index = 0; index < luminance.length; index += 1) {
+      const column = index % SHADE_SIZE;
+      const row = Math.floor(index / SHADE_SIZE);
+      // Average each cell with its neighbours: the fabric should pick up where the light
+      // falls, not a ghost of the beard, brows and mouth underneath.
+      let total = 0;
+      let cells = 0;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const c = column + dx;
+          const r = row + dy;
+          if (c < 0 || r < 0 || c >= SHADE_SIZE || r >= SHADE_SIZE) continue;
+          total += luminance[r * SHADE_SIZE + c];
+          cells += 1;
+        }
+      }
+      const x = (column - middle) / faceX;
+      const y = (row - middle) / faceY;
+      // Trust the face fully and the hair/background around it less: dark hair under the
+      // hood must not paint the fabric black.
+      const trust = Math.max(0.3, Math.min(1, 1.35 - Math.hypot(x, y) * 0.9));
+      const shade = Math.max(0.3, Math.min(0.72, 0.5 + (total / cells - mean) * trust));
+      const level = Math.round(shade * 255);
+      data[index * 4] = level;
+      data[index * 4 + 1] = level;
+      data[index * 4 + 2] = level;
+      data[index * 4 + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    return mean;
+  } catch {
+    return null;
+  }
 }
 
 function drawTrackedMask(
   ctx: CanvasRenderingContext2D,
   face: FaceLandmarks,
   width: number,
-  height: number
+  height: number,
+  video: HTMLVideoElement | null
 ): void {
-  const leftEar = { x: mirrorX(face.leftEar.x, width), y: face.leftEar.y * height };
-  const rightEar = { x: mirrorX(face.rightEar.x, width), y: face.rightEar.y * height };
-  const leftEye = { x: mirrorX(face.leftEye.x, width), y: face.leftEye.y * height };
-  const rightEye = { x: mirrorX(face.rightEye.x, width), y: face.rightEye.y * height };
-  const screenLeftEar = leftEar;
-  const screenRightEar = rightEar;
-  const earDx = screenRightEar.x - screenLeftEar.x;
-  const earDy = screenRightEar.y - screenLeftEar.y;
-  const earDistance = Math.hypot(earDx, earDy);
-  if (earDistance < height * 0.035) return;
+  const pose = estimateHeadPose(face, width, height);
+  const texture = getMaskTexture();
+  const layers = getMaskLayers();
+  // Nothing is drawn until the fabric texture has loaded: no placeholder ever flashes.
+  if (!pose || !texture || !layers) return;
 
-  const angle = Math.atan2(earDy, earDx);
-  const maskWidth = earDistance * 1.5;
-  const maskHeight = maskWidth * 1.44;
-  const center = {
-    x: (leftEar.x + rightEar.x) / 2,
-    y: (leftEar.y + rightEar.y) / 2 + maskHeight * 0.025,
-  };
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const toLocal = (point: CanvasPoint): CanvasPoint => {
-    const dx = point.x - center.x;
-    const dy = point.y - center.y;
-    return { x: dx * cos + dy * sin, y: -dx * sin + dy * cos };
-  };
-  const localLeftEye = toLocal(rightEye);
-  const localRightEye = toLocal(leftEye);
-  const localNose = toLocal({ x: mirrorX(face.nose.x, width), y: face.nose.y * height });
-
-  ctx.save();
-  ctx.translate(center.x, center.y);
-  ctx.rotate(angle);
-
-  const maskPath = new Path2D();
-  maskPath.moveTo(0, -maskHeight * 0.53);
-  maskPath.bezierCurveTo(
-    maskWidth * 0.2,
-    -maskHeight * 0.54,
-    maskWidth * 0.42,
-    -maskHeight * 0.38,
-    maskWidth * 0.46,
-    -maskHeight * 0.16
-  );
-  maskPath.bezierCurveTo(
-    maskWidth * 0.5,
-    maskHeight * 0.14,
-    maskWidth * 0.27,
-    maskHeight * 0.45,
-    0,
-    maskHeight * 0.53
-  );
-  maskPath.bezierCurveTo(
-    -maskWidth * 0.27,
-    maskHeight * 0.45,
-    -maskWidth * 0.5,
-    maskHeight * 0.14,
-    -maskWidth * 0.46,
-    -maskHeight * 0.16
-  );
-  maskPath.bezierCurveTo(
-    -maskWidth * 0.42,
-    -maskHeight * 0.38,
-    -maskWidth * 0.2,
-    -maskHeight * 0.54,
-    0,
-    -maskHeight * 0.53
-  );
-  maskPath.closePath();
-
-  ctx.clip(maskPath);
-  const maskPhoto = getPhotographicMask();
-  // Avoid ever flashing the old illustrated fallback while the real texture loads.
-  if (!maskPhoto) {
-    ctx.restore();
-    return;
+  const halfWidth = pose.width / 2;
+  const halfHeight = pose.height / 2;
+  const feather = Math.max(1.5, pose.width * 0.014);
+  const size = Math.min(1536, Math.ceil((pose.height * 1.12 + feather * 6) / 64) * 64);
+  const { head, headCtx, matte, matteCtx } = layers;
+  for (const layer of [head, matte]) {
+    if (layer.width !== size || layer.height !== size) {
+      layer.width = size;
+      layer.height = size;
+    }
   }
-  if (maskPhoto) {
-    // This crop is a real photographed fabric mask. A small counter-rotation
-    // levels the source eyes before the whole texture follows the player's head.
-    ctx.save();
-    ctx.rotate(-0.11);
-    ctx.drawImage(
-      maskPhoto,
-      390,
-      245,
-      175,
-      255,
-      -maskWidth * 0.52,
-      -maskHeight * 0.56,
-      maskWidth * 1.04,
-      maskHeight * 1.12
+
+  // 1. Fabric, wrapped around the head so it turns with the player instead of sliding flat.
+  headCtx.setTransform(1, 0, 0, 1, 0, 0);
+  headCtx.globalCompositeOperation = "source-over";
+  headCtx.globalAlpha = 1;
+  headCtx.clearRect(0, 0, size, size);
+  headCtx.translate(size / 2, size / 2);
+  headCtx.rotate(pose.roll);
+  headCtx.imageSmoothingEnabled = true;
+  headCtx.imageSmoothingQuality = "high";
+  const textureWidth = texture.naturalWidth;
+  const textureHeight = texture.naturalHeight;
+  const sourceY = (TEXTURE_CENTER_V - TEXTURE_HALF_V * TEXTURE_OVERSCAN) * textureHeight;
+  const sourceHeight = TEXTURE_HALF_V * TEXTURE_OVERSCAN * 2 * textureHeight;
+  const destY = -halfHeight * TEXTURE_OVERSCAN + pose.textureShift;
+  const destHeight = halfHeight * TEXTURE_OVERSCAN * 2;
+  const strips = cylinderStrips(pose.yaw, STRIP_COUNT);
+  strips.forEach((strip, index) => {
+    // Neighbours overlap a little to hide seams; the outer two run on under the soft edge.
+    const left = strip.x0 * halfWidth - (index === 0 ? feather * 3 : 0.6);
+    const right = strip.x1 * halfWidth + (index === strips.length - 1 ? feather * 3 : 0.6);
+    headCtx.drawImage(
+      texture,
+      strip.u0 * textureWidth,
+      sourceY,
+      Math.max(0.5, (strip.u1 - strip.u0) * textureWidth),
+      sourceHeight,
+      left,
+      destY,
+      right - left,
+      destHeight
     );
-    ctx.restore();
+  });
 
-    // Preserve the photograph while adding live contouring at the temples and jaw.
-    const photoContour = ctx.createLinearGradient(-maskWidth * 0.5, 0, maskWidth * 0.5, 0);
-    photoContour.addColorStop(0, "rgba(3,0,2,0.48)");
-    photoContour.addColorStop(0.2, "rgba(3,0,2,0.04)");
-    photoContour.addColorStop(0.5, "rgba(255,255,255,0.035)");
-    photoContour.addColorStop(0.8, "rgba(3,0,2,0.04)");
-    photoContour.addColorStop(1, "rgba(3,0,2,0.48)");
-    ctx.fillStyle = photoContour;
-    ctx.fillRect(-maskWidth, -maskHeight, maskWidth * 2, maskHeight * 2);
-
-    const photoJaw = ctx.createLinearGradient(0, maskHeight * 0.18, 0, maskHeight * 0.54);
-    photoJaw.addColorStop(0, "rgba(0,0,0,0)");
-    photoJaw.addColorStop(1, "rgba(5,0,2,0.3)");
-    ctx.fillStyle = photoJaw;
-    ctx.fillRect(-maskWidth, maskHeight * 0.12, maskWidth * 2, maskHeight * 0.46);
-    ctx.restore();
-
-    ctx.save();
-    ctx.translate(center.x, center.y);
-    ctx.rotate(angle);
-    ctx.strokeStyle = "rgba(12,4,7,0.82)";
-    ctx.lineWidth = Math.max(1.5, maskWidth * 0.008);
-    ctx.stroke(maskPath);
-    ctx.restore();
-    return;
+  // 2. The real face's light and shadow, pressed into the fabric.
+  headCtx.setTransform(1, 0, 0, 1, 0, 0);
+  const roomLight = video ? captureFaceShading(layers, video, pose, size, width) : null;
+  if (roomLight !== null) {
+    headCtx.globalCompositeOperation = "hard-light";
+    headCtx.globalAlpha = 0.72;
+    headCtx.drawImage(layers.shade, 0, 0, size, size);
+    headCtx.globalCompositeOperation = "source-over";
+    // A studio-bright mask in a dim room is what reads as pasted on; match the exposure.
+    headCtx.globalAlpha = Math.max(0, Math.min(0.55, 1 - roomLight / 0.5));
+    headCtx.fillStyle = "#050104";
+    headCtx.fillRect(0, 0, size, size);
+    headCtx.globalAlpha = 1;
   }
 
-  const red = ctx.createRadialGradient(-maskWidth * 0.12, -maskHeight * 0.22, 0, 0, 0, maskWidth * 0.7);
-  red.addColorStop(0, "#f0444f");
-  red.addColorStop(0.32, "#c8172d");
-  red.addColorStop(0.7, "#8f0c22");
-  red.addColorStop(1, "#3e0713");
-  ctx.fillStyle = red;
-  ctx.fillRect(-maskWidth, -maskHeight, maskWidth * 2, maskHeight * 2);
+  // 3. Roundness: the fabric falls away from the camera at the temples and under the jaw.
+  headCtx.translate(size / 2, size / 2);
+  headCtx.rotate(pose.roll);
+  const temples = headCtx.createLinearGradient(-halfWidth, 0, halfWidth, 0);
+  temples.addColorStop(0, "rgba(3,0,2,0.5)");
+  temples.addColorStop(0.2, "rgba(3,0,2,0.06)");
+  temples.addColorStop(0.5, "rgba(255,255,255,0.03)");
+  temples.addColorStop(0.8, "rgba(3,0,2,0.06)");
+  temples.addColorStop(1, "rgba(3,0,2,0.5)");
+  headCtx.fillStyle = temples;
+  headCtx.fillRect(-size, -size, size * 2, size * 2);
+  const jaw = headCtx.createLinearGradient(0, halfHeight * 0.35, 0, halfHeight);
+  jaw.addColorStop(0, "rgba(5,0,2,0)");
+  jaw.addColorStop(1, "rgba(5,0,2,0.34)");
+  headCtx.fillStyle = jaw;
+  headCtx.fillRect(-size, halfHeight * 0.35, size * 2, size);
 
-  // Sculpt cheekbones, brow, nose and jaw with soft suit-conforming shadows.
-  const sideShade = ctx.createLinearGradient(-maskWidth * 0.5, 0, maskWidth * 0.5, 0);
-  sideShade.addColorStop(0, "rgba(20,0,7,0.62)");
-  sideShade.addColorStop(0.22, "rgba(20,0,7,0.08)");
-  sideShade.addColorStop(0.5, "rgba(255,116,116,0.08)");
-  sideShade.addColorStop(0.78, "rgba(20,0,7,0.08)");
-  sideShade.addColorStop(1, "rgba(20,0,7,0.62)");
-  ctx.fillStyle = sideShade;
-  ctx.fillRect(-maskWidth, -maskHeight, maskWidth * 2, maskHeight * 2);
+  // 4. Cut the hood out with a soft edge instead of a sticker outline.
+  matteCtx.setTransform(1, 0, 0, 1, 0, 0);
+  matteCtx.clearRect(0, 0, size, size);
+  matteCtx.translate(size / 2, size / 2);
+  matteCtx.rotate(pose.roll);
+  matteCtx.shadowColor = "#000";
+  matteCtx.shadowBlur = feather;
+  matteCtx.fillStyle = "#000";
+  matteCtx.fill(hoodPath(halfWidth - feather * 0.5, halfHeight - feather * 0.5));
+  headCtx.setTransform(1, 0, 0, 1, 0, 0);
+  headCtx.globalCompositeOperation = "destination-in";
+  headCtx.drawImage(matte, 0, 0);
+  headCtx.globalCompositeOperation = "source-over";
 
-  const noseShade = ctx.createRadialGradient(localNose.x, localNose.y - maskHeight * 0.04, 0, localNose.x, localNose.y, maskWidth * 0.24);
-  noseShade.addColorStop(0, "rgba(255,122,122,0.27)");
-  noseShade.addColorStop(0.36, "rgba(111,0,19,0.04)");
-  noseShade.addColorStop(1, "rgba(45,0,10,0.32)");
-  ctx.fillStyle = noseShade;
-  ctx.fillRect(-maskWidth, -maskHeight, maskWidth * 2, maskHeight * 2);
-
-  const jawShade = ctx.createLinearGradient(0, maskHeight * 0.12, 0, maskHeight * 0.54);
-  jawShade.addColorStop(0, "rgba(0,0,0,0)");
-  jawShade.addColorStop(1, "rgba(20,0,6,0.5)");
-  ctx.fillStyle = jawShade;
-  ctx.fillRect(-maskWidth, maskHeight * 0.08, maskWidth * 2, maskHeight * 0.5);
-
-  // Interlocking micro-mesh reads as real technical fabric at webcam scale.
-  ctx.strokeStyle = "rgba(255,171,171,0.13)";
-  ctx.lineWidth = Math.max(0.45, maskWidth * 0.0018);
-  const weave = Math.max(3.5, maskWidth * 0.021);
-  for (let y = -maskHeight * 0.58; y < maskHeight * 0.58; y += weave) {
-    ctx.beginPath();
-    ctx.moveTo(-maskWidth * 0.58, y);
-    ctx.lineTo(maskWidth * 0.58, y + weave * 0.55);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = "rgba(36,0,8,0.2)";
-  for (let x = -maskWidth * 0.58; x < maskWidth * 0.58; x += weave) {
-    ctx.beginPath();
-    ctx.moveTo(x, -maskHeight * 0.58);
-    ctx.lineTo(x + weave * 0.55, maskHeight * 0.58);
-    ctx.stroke();
-  }
-
-  // Deterministic fiber flecks break up the synthetic smoothness without shimmer.
-  for (let i = 0; i < 180; i += 1) {
-    const noiseX = ((Math.sin(i * 91.17) + 1) * 0.5 - 0.5) * maskWidth;
-    const noiseY = ((Math.sin(i * 47.31 + 1.7) + 1) * 0.5 - 0.5) * maskHeight * 1.08;
-    ctx.fillStyle = i % 3 === 0 ? "rgba(255,190,190,0.075)" : "rgba(20,0,6,0.085)";
-    ctx.fillRect(noiseX, noiseY, Math.max(0.5, maskWidth * 0.002), Math.max(0.5, maskWidth * 0.002));
-  }
-
-  const webOrigin = { x: 0, y: (localLeftEye.y + localRightEye.y) * 0.5 + maskHeight * 0.035 };
-  const drawWeb = (offsetY: number, color: string, lineWidth: number): void => {
-    ctx.save();
-    ctx.translate(0, offsetY);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = lineWidth;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (let i = 0; i < 12; i += 1) {
-      const rayAngle = -Math.PI / 2 + (i / 12) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.moveTo(webOrigin.x, webOrigin.y);
-      ctx.lineTo(
-        webOrigin.x + Math.cos(rayAngle) * maskWidth * 0.68,
-        webOrigin.y + Math.sin(rayAngle) * maskHeight * 0.76
-      );
-      ctx.stroke();
-    }
-    for (const ring of [0.18, 0.32, 0.48, 0.65, 0.84]) {
-      ctx.beginPath();
-      for (let step = 0; step <= 48; step += 1) {
-        const theta = (step / 48) * Math.PI * 2;
-        const scallop = 1 - 0.055 * Math.abs(Math.sin(theta * 6));
-        const x = webOrigin.x + Math.cos(theta) * maskWidth * ring * 0.68 * scallop;
-        const y = webOrigin.y + Math.sin(theta) * maskHeight * ring * 0.76 * scallop;
-        if (step === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  };
-  drawWeb(maskWidth * 0.009, "rgba(20,0,5,0.58)", Math.max(2.5, maskWidth * 0.017));
-  drawWeb(0, "rgba(12,14,17,0.96)", Math.max(1.5, maskWidth * 0.011));
-  drawWeb(-maskWidth * 0.0025, "rgba(125,132,138,0.5)", Math.max(0.6, maskWidth * 0.003));
-
-  ctx.restore();
-
-  // Draw eye lenses after restoring the clip so the black rims stay sharp.
+  // 5. A soft shadow on the neck grounds the hood on the body, then the hood itself.
   ctx.save();
-  ctx.translate(center.x, center.y);
-  ctx.rotate(angle);
-  const lensWidth = maskWidth * 0.225;
-  const lensHeight = maskHeight * 0.16;
-  drawEyeLens(ctx, localLeftEye, lensWidth, lensHeight, -1);
-  drawEyeLens(ctx, localRightEye, lensWidth, lensHeight, 1);
-  const rim = ctx.createLinearGradient(-maskWidth * 0.5, 0, maskWidth * 0.5, 0);
-  rim.addColorStop(0, "rgba(15,0,4,0.9)");
-  rim.addColorStop(0.5, "rgba(255,120,120,0.34)");
-  rim.addColorStop(1, "rgba(15,0,4,0.9)");
-  ctx.strokeStyle = rim;
-  ctx.lineWidth = Math.max(1.5, maskWidth * 0.009);
-  ctx.stroke(maskPath);
+  ctx.translate(pose.x, pose.y);
+  ctx.rotate(pose.roll);
+  ctx.scale(1, 0.34);
+  const shadowY = (halfHeight * 0.97) / 0.34;
+  const neckShadow = ctx.createRadialGradient(0, shadowY, 0, 0, shadowY, halfWidth * 0.86);
+  neckShadow.addColorStop(0, "rgba(0,0,0,0.42)");
+  neckShadow.addColorStop(0.55, "rgba(0,0,0,0.2)");
+  neckShadow.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = neckShadow;
+  ctx.fillRect(-halfWidth, shadowY - halfWidth, halfWidth * 2, halfWidth * 2);
   ctx.restore();
+  ctx.drawImage(head, pose.x - size / 2, pose.y - size / 2);
 }
 
 function curvePoint(
@@ -525,7 +487,7 @@ export function drawWebSlingerScene(
 ): void {
   ctx.clearRect(0, 0, width, height);
 
-  if (scene.face) drawTrackedMask(ctx, scene.face, width, height);
+  if (scene.face) drawTrackedMask(ctx, scene.face, width, height, scene.video ?? null);
 
   for (const target of scene.targets) {
     const x = mirrorX(target.x, width);
