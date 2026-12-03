@@ -19,11 +19,14 @@ const FRAME_MS = 1000 / 30;
  */
 function squatPose(kneeAngleDeg: number, leanDeg = 0): SignalLandmark[] {
   const lms: SignalLandmark[] = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.9 }));
-  const half = ((kneeAngleDeg / 2) * Math.PI) / 180;
+  // Side view, facing +x: the shin leans 10 degrees forward and the thigh swings about the knee,
+  // level with it at an 80 degree knee angle (a parallel squat) and upright at 170.
+  const rad = (deg: number) => (deg * Math.PI) / 180;
   const limb = 0.2;
   const ankle = { x: 0.5, y: 0.9 };
-  const knee = { x: ankle.x + limb * Math.cos(half), y: ankle.y - limb * Math.sin(half) };
-  const hip = { x: ankle.x, y: knee.y - limb * Math.sin(half) };
+  const knee = { x: ankle.x + limb * Math.sin(rad(10)), y: ankle.y - limb * Math.cos(rad(10)) };
+  const thigh = rad(80 - kneeAngleDeg);
+  const hip = { x: knee.x - limb * Math.cos(thigh), y: knee.y + limb * Math.sin(thigh) };
   const lean = (leanDeg * Math.PI) / 180;
   const shoulder = { x: hip.x + 0.25 * Math.sin(lean), y: hip.y - 0.25 * Math.cos(lean) };
   const set = (indices: number[], p: { x: number; y: number }) =>
@@ -66,6 +69,7 @@ describe("the pose fixture", () => {
     expect(avgKneeAngle(squatPose(120))).toBeCloseTo(120, 5);
     expect(torsoLeanDeg(squatPose(120, 40))).toBeCloseTo(40, 5);
     expect(hipMinusKneeY(squatPose(170))).toBeLessThan(-0.02);
+    expect(hipMinusKneeY(squatPose(80))).toBeCloseTo(0, 5);
   });
 });
 
@@ -116,18 +120,11 @@ describe("liveCoach", () => {
     ]);
   });
 
-  it("stays silent on depth when the hip line cannot back the knee angle up", () => {
+  it("cues depth when the knees bend enough but the hip stays above them, as the report does", () => {
     const coach = createLiveCoach("Squat")!;
-    // Shoulders are not part of the squat rep gate, hips are — so hide the knee midpoint's partner
-    // instead: one knee below the visibility gate would void the frame, which is why the second
-    // opinion is removed by flattening it (hip level with the knee) rather than hiding it.
-    const frames = rep(125).map((lms) => {
-      const level = lms.map((p) => ({ ...p }));
-      level[23].y = level[25].y;
-      level[24].y = level[26].y;
-      return level;
-    });
-    expect(run(coach, frames).map((e) => e.cue)).toEqual([]);
+    // 95 degrees passes the knee-angle axis (105); the hip is still 5% of the frame above the knee.
+    expect(hipMinusKneeY(squatPose(95))).toBeLessThan(-0.02);
+    expect(run(coach, rep(95)).map((e) => e.cue)).toEqual(["shallow_depth"]);
   });
 
   it("cues a sustained forward lean on an otherwise deep rep", () => {

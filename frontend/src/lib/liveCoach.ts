@@ -4,11 +4,14 @@
 // THIS IS NOT THE ANALYZER, AND MUST NOT BE READ AS ONE. The report a user gets after recording
 // comes from the Python rule detector over a Heavy-tier extraction. This runs on the live overlay's
 // Lite landmarks, and notes/mediapipe_complexity_squat_verdicts.md measured Lite and Heavy
-// agreeing on the squat verdict for only 20 of 40 clips. Hence three restrictions:
+// agreeing on the squat verdict for only 20 of 40 clips. Hence two restrictions:
 //   - only the two rules that reduce to a single per-rep number are ported (depth, trunk lean);
 //     knees_inward / knees_forward / heel_rise stay report-only;
-//   - depth fires only when BOTH of the detector's axes agree, where the detector takes either;
 //   - the UI labels the cues as live hints and the report stays the verdict.
+//
+// Depth takes EITHER of the detector's two axes, exactly as the detector does. It first needed
+// both, which went silent on the commonest shallow squat — knees past 105 degrees of bend but the
+// hip still well above them — while the report for the same clip said "Shallow Depth".
 //
 // Thresholds are squat.py's own (rule_shallow_depth, rule_forward_lean) — change them there first.
 //
@@ -131,12 +134,10 @@ export function createLiveCoach(movement: string): LiveCoach | null {
 
   const cueForRep = (): LiveCueId | null => {
     if (!withCues) return null;
-    // Both axes must call it shallow. A rep whose hip line was never measurable has no second
-    // opinion, and stays silent rather than guessing.
-    if (valley > SHALLOW_KNEE_ANGLE_DEG && deepestHipMinusKnee < SHALLOW_HIP_MINUS_KNEE_Y
-        && Number.isFinite(deepestHipMinusKnee)) {
-      return "shallow_depth";
-    }
+    // Either axis, as rule_shallow_depth: the knees never bent past the angle, or the hip never
+    // came down to knee height. A hip line that was never measurable says nothing either way.
+    const hipStayedHigh = Number.isFinite(deepestHipMinusKnee) && deepestHipMinusKnee < SHALLOW_HIP_MINUS_KNEE_Y;
+    if (valley > SHALLOW_KNEE_ANGLE_DEG || hipStayedHigh) return "shallow_depth";
     return leanSustained ? "excessive_forward_lean" : null;
   };
 

@@ -10,8 +10,9 @@ import { createLivePoseSchedule, shouldRunLivePoseInference } from "../lib/liveP
 import { useI18n } from "../lib/i18n";
 import { createLiveCoach, liveCoachHasCues, liveCoachSupports, type LiveCoach } from "../lib/liveCoach";
 import type { SignalLandmark } from "../lib/repSignal";
-import { cancelSpeech, loadVoiceEnabled, saveVoiceEnabled, speak, voiceSupported } from "../lib/voice";
-import { repSpeech } from "../lib/voiceText";
+import { preloadCueClips, unlockCueAudio } from "../lib/cueAudio";
+import { cancelSpeech, loadVoiceEnabled, saveVoiceEnabled, speakCue, voiceSupported } from "../lib/voice";
+import { repClips, repSpeech } from "../lib/voiceText";
 
 function pickMime(): string {
   const prefs = ["video/webm;codecs=vp9", "video/webm", "video/mp4"];
@@ -51,6 +52,10 @@ export default function RecordPanel({
   const [reps, setReps] = useState(0);
   const [caption, setCaption] = useState("");
   const [voiceOn, setVoiceOn] = useState(loadVoiceEnabled);
+  // Fetched while the user is still walking into frame, so the first count is already a clip.
+  useEffect(() => {
+    void preloadCueClips(lang);
+  }, [lang]);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const onRecordedRef = useRef(onRecorded);
@@ -111,7 +116,7 @@ export default function RecordPanel({
             const { t: say, lang: sayLang } = speechRef.current;
             setReps(event.rep);
             setCaption(event.cue ? say(`live.cue.${event.cue}`) : event.praise ? say("live.praise") : "");
-            speak(repSpeech(event, say), sayLang);
+            speakCue(repClips(event), repSpeech(event, say), sayLang);
           }
           if (pts) {
             ctx.strokeStyle = "#f97316";
@@ -162,9 +167,10 @@ export default function RecordPanel({
     coachRef.current = createLiveCoach(movement);
     setReps(0);
     setCaption("");
-    // Spoken from inside the tap: mobile browsers only let a page talk once a user gesture has,
-    // and every later cue comes from the animation loop, not from a gesture.
-    speak(t("live.start"), lang);
+    // Unlocked and spoken from inside the tap: mobile browsers only let a page make sound once a
+    // user gesture has, and every later cue comes from the animation loop, not from a gesture.
+    unlockCueAudio();
+    speakCue(["start"], t("live.start"), lang);
     setRecording(true);
   };
 
