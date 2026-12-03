@@ -18,6 +18,11 @@ export type Scene = {
   trails: Point[][];
   // Fleeting bomb flash (0..1 life) when a bomb just went off, or null.
   bombFlash: number | null;
+  // Where the struck bomb was (life 1→0), so the blast is drawn on the spot instead of the bomb
+  // just vanishing.
+  blast?: { x: number; y: number; radius: number; life: number } | null;
+  // Where a fruit just fell uncut (x only; life 1→0) — the "that cost a heart" marker.
+  misses?: { x: number; life: number }[];
 };
 
 // Mirror horizontally so the selfie view feels natural.
@@ -89,9 +94,47 @@ export function drawScene(
   });
   ctx.globalAlpha = 1;
 
+  // Missed fruit: a red ✕ on the bottom edge where it fell, fading out.
+  for (const m of scene.misses ?? []) {
+    const cx = mx(Math.max(0.06, Math.min(0.94, m.x)), width);
+    const cy = height * 0.92;
+    const arm = height * 0.045;
+    ctx.globalAlpha = Math.max(0, Math.min(1, m.life));
+    ctx.strokeStyle = "#ef4444";
+    ctx.lineWidth = height * 0.016;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(cx - arm, cy - arm);
+    ctx.lineTo(cx + arm, cy + arm);
+    ctx.moveTo(cx + arm, cy - arm);
+    ctx.lineTo(cx - arm, cy + arm);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
   // Bomb blast: a red full-screen flash that fades out.
   if (scene.bombFlash != null) {
     ctx.fillStyle = `rgba(239,68,68,${0.5 * scene.bombFlash})`;
     ctx.fillRect(0, 0, width, height);
+  }
+
+  // ...and the explosion itself, on top of the flash, where the bomb was: a 💥 that swells plus
+  // an expanding shock ring, so it's unmistakable which bomb the blade caught.
+  if (scene.blast) {
+    const b = scene.blast;
+    const grow = 1 - Math.max(0, Math.min(1, b.life));
+    const cx = mx(b.x, width);
+    const cy = b.y * height;
+    const size = b.radius * 2 * height * (1.6 + 1.8 * grow);
+    ctx.globalAlpha = 1;
+    ctx.font = `${Math.round(size)}px serif`;
+    ctx.fillText("💥", cx, cy);
+    ctx.globalAlpha = 1 - grow;
+    ctx.strokeStyle = "#fde047";
+    ctx.lineWidth = height * 0.012;
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * (0.6 + grow), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 }

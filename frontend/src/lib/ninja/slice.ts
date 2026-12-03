@@ -58,19 +58,20 @@ export function bladeHits(blade: Blade, e: Entity): boolean {
 export function sliceEntities(
   entities: Entity[],
   blades: Blade[]
-): { slicedFruits: Entity[]; bombHit: boolean; remaining: Entity[] } {
+): { slicedFruits: Entity[]; bombHit: boolean; bomb: Entity | null; remaining: Entity[] } {
   const slicedFruits: Entity[] = [];
   const remaining: Entity[] = [];
-  let bombHit = false;
+  // The (first) bomb struck, so the page can show the blast where it happened.
+  let bomb: Entity | null = null;
   for (const e of entities) {
     const hit = blades.some((b) => bladeHits(b, e));
     if (!hit) {
       remaining.push(e);
     } else if (e.kind === "bomb") {
-      bombHit = true;
+      bomb = bomb ?? e;
     } else {
       slicedFruits.push(e);
     }
   }
-  return { slicedFruits, bombHit, remaining };
+  return { slicedFruits, bombHit: bomb !== null, bomb, remaining };
 }
