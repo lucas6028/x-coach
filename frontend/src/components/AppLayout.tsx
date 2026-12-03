@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
@@ -12,6 +12,13 @@ import MobileTopBar from "./mobile/MobileTopBar";
 const WIDTH_OPEN = 236;
 const WIDTH_CLOSED = 76;
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 interface Props {
   children: ReactNode;
   /** The page's own header row (breadcrumb / title / its controls). Rendered inside the shell's
@@ -23,8 +30,10 @@ interface Props {
   // The studio resets its own state for a fresh session; other pages just route into the studio.
   onNewAnalysis?: () => void;
   // Whether the desktop sidebar starts expanded. Defaults to open; the games opt to start it
-  // collapsed so the camera/play area gets near-full width. It is the starting state only — the
-  // rail's own toggle owns it from the first click.
+  // collapsed so the camera/play area gets near-full width. A page that asks for collapsed gets
+  // the rail sliding shut right after it appears (see the effect below), not a rail that is
+  // already shut. It is the starting state only — the rail's own toggle owns it from the first
+  // click.
   initialSidebarOpen?: boolean;
 }
 
@@ -50,7 +59,20 @@ export default function AppLayout({
   // The rail carries its own collapse control (the top row still carries none), so the width is
   // live state seeded from the page's preference: the labelled 236px rail, or the 76px icon strip
   // when a page asks to start there (the games want the extra width for their camera area).
-  const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
+  //
+  // Every page mounts its own shell, so arriving on a game from a page with the open rail used to
+  // swap 236px for 76px in a single frame — the rail just blinked narrower. Instead the shell
+  // mounts open, as the previous page left it, and collapses one frame later, so the rail's own
+  // width transition plays. With reduced motion requested it starts collapsed, as before.
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => initialSidebarOpen || !prefersReducedMotion()
+  );
+  useEffect(() => {
+    if (initialSidebarOpen || prefersReducedMotion()) return;
+    const id = requestAnimationFrame(() => setSidebarOpen(false));
+    return () => cancelAnimationFrame(id);
+    // Mount only: after that the rail's toggle owns the state.
+  }, []);
   const [mobileNav, setMobileNav] = useState(false);
 
   // Off the studio, "New analysis" routes into the studio; the studio resets in place.
