@@ -93,6 +93,7 @@ export default function CaptureStudio({
         <RecordPanel
           key={mobile ? "fullscreen" : "inline"}
           fullscreen={mobile}
+          movement={movement}
           onClose={() => setMode("upload")}
           onRecorded={(blob) => onBlob(blob, tier)}
           onError={(msg) => {
