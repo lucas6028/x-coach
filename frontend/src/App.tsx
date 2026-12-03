@@ -17,12 +17,14 @@ import { jobMatchesStudio, useAnalysisJob, type JobPlanSnapshot } from "./lib/an
 import { loadAnalysisTier, saveAnalysisTier, type PoseTier } from "./lib/poseTier";
 import { movementLabel, useI18n } from "./lib/i18n";
 import { useIsMobile } from "./lib/useIsMobile";
+import { speak } from "./lib/voice";
+import { analysisSpeech } from "./lib/voiceText";
 import { useLiffContext } from "./lib/liffContext";
 import type { AnalyzableMovement } from "./lib/movements";
 import { isAnalyzable } from "./lib/plans";
 
 export default function App() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   // The phone tree covers both phone surfaces: a narrow viewport, and the LINE in-app browser
   // (which can be wide on a tablet but still gets the phone shell).
   const { isInClient } = useLiffContext();
@@ -238,6 +240,9 @@ export default function App() {
     const jobAnalysisId = job.result?.analysis_id ?? null;
 
     setAnalysis(job.result);
+    // Read the result aloud on the same "first seen" moment. A no-op when voice feedback is off
+    // or the browser has no synthesiser (lib/voice.ts).
+    if (job.result) speak(analysisSpeech(job.result, lang, t), lang);
     // Only reflect a signed-in result into the URL, and only when it isn't there already (the
     // background pill's "View result" link already stamps ?analysis=<id> before this ever runs) —
     // rewriting a URL that already says the same thing would needlessly re-arm skipReloadId.

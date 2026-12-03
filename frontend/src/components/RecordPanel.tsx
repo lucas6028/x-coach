@@ -1,12 +1,17 @@
 /* c8 ignore start — camera + MediaRecorder + WASM overlay glue, unrunnable under jsdom */
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "@phosphor-icons/react";
+import { SpeakerHigh, SpeakerSlash, X } from "@phosphor-icons/react";
 import { CameraError, getCameraStream } from "../lib/camera";
 import { LIVE_OVERLAY_TIER } from "../lib/poseTier";
 import { POSE_CONNECTIONS } from "../lib/pose";
 import { waitForVideoFrame } from "../lib/videoFrame";
 import { createLivePoseSchedule, shouldRunLivePoseInference } from "../lib/livePoseScheduler";
+import { useI18n } from "../lib/i18n";
+import { createLiveCoach, liveCoachHasCues, liveCoachSupports, type LiveCoach } from "../lib/liveCoach";
+import type { SignalLandmark } from "../lib/repSignal";
+import { cancelSpeech, loadVoiceEnabled, saveVoiceEnabled, speak, voiceSupported } from "../lib/voice";
+import { repSpeech } from "../lib/voiceText";
 
 function pickMime(): string {
   const prefs = ["video/webm;codecs=vp9", "video/webm", "video/mp4"];
@@ -18,7 +23,10 @@ export default function RecordPanel({
   onError,
   fullscreen = false,
   onClose,
+  movement,
 }: {
+  /** The movement being recorded: picks the live rep signal and whether form cues exist for it. */
+  movement: string;
   onRecorded: (blob: Blob) => void;
   onError: (msg: string) => void;
   /** Phone layout: the camera covers the whole viewport instead of sitting in the page flow.
@@ -34,6 +42,15 @@ export default function RecordPanel({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const [recording, setRecording] = useState(false);
+  const { t, lang } = useI18n();
+  // Live coaching exists only between "start" and "stop": the walk to and from the camera would
+  // otherwise be counted. The draw loop below is created once, so it reads these through refs.
+  const coachRef = useRef<LiveCoach | null>(null);
+  const speechRef = useRef({ t, lang });
+  speechRef.current = { t, lang };
+  const [reps, setReps] = useState(0);
+  const [caption, setCaption] = useState("");
+  const [voiceOn, setVoiceOn] = useState(loadVoiceEnabled);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const onRecordedRef = useRef(onRecorded);
@@ -44,7 +61,7 @@ export default function RecordPanel({
     let raf = 0;
     let ctx: CanvasRenderingContext2D | null = null;
     const poseSchedule = createLivePoseSchedule();
-    let landmarker: { detectForVideo(v: HTMLVideoElement, t: number): { landmarks?: { x: number; y: number }[][] }; close(): void } | null = null;
+    let landmarker: { detectForVideo(v: HTMLVideoElement, t: number): { landmarks?: SignalLandmark[][] }; close(): void } | null = null;
 
     (async () => {
       try {
@@ -89,6 +106,13 @@ export default function RecordPanel({
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           const res = landmarker!.detectForVideo(video, performance.now());
           const pts = res.landmarks?.[0];
+          const event = coachRef.current?.push(pts, performance.now());
+          if (event) {
+            const { t: say, lang: sayLang } = speechRef.current;
+            setReps(event.rep);
+            setCaption(event.cue ? say(`live.cue.${event.cue}`) : event.praise ? say("live.praise") : "");
+            speak(repSpeech(event, say), sayLang);
+          }
           if (pts) {
             ctx.strokeStyle = "#f97316";
             ctx.lineWidth = 3;
@@ -116,6 +140,7 @@ export default function RecordPanel({
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
+      cancelSpeech();
       streamRef.current?.getTracks().forEach((t) => t.stop());
       try { landmarker?.close(); } catch { /* noop */ }
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
@@ -134,11 +159,19 @@ export default function RecordPanel({
     rec.onstop = () => onRecordedRef.current(new Blob(chunks.current, { type: rec.mimeType }));
     rec.start();
     recorderRef.current = rec;
+    coachRef.current = createLiveCoach(movement);
+    setReps(0);
+    setCaption("");
+    // Spoken from inside the tap: mobile browsers only let a page talk once a user gesture has,
+    // and every later cue comes from the animation loop, not from a gesture.
+    speak(t("live.start"), lang);
     setRecording(true);
   };
 
   const stop = () => {
     recorderRef.current?.stop();
+    coachRef.current = null;
+    cancelSpeech();
     setRecording(false);
   };
 
@@ -148,6 +181,40 @@ export default function RecordPanel({
       className="rounded-full bg-primary px-6 py-3 font-medium text-white active:translate-y-px"
     >
       {recording ? "停止並分析" : "開始錄影"}
+    </button>
+  );
+
+  const toggleVoice = () => {
+    const next = !voiceOn;
+    saveVoiceEnabled(next);
+    if (!next) cancelSpeech();
+    setVoiceOn(next);
+  };
+  const counts = liveCoachSupports(movement);
+  const hint = t(
+    liveCoachHasCues(movement) ? "live.hint.cues" : counts ? "live.hint.countOnly" : "live.hint.none"
+  );
+  // The cue is also drawn, not only spoken: the phone may be muted, and the synthesiser may be
+  // missing entirely (voiceSupported), in which case this is the whole feature.
+  const liveHud = recording && counts && (
+    <div className="pointer-events-none absolute inset-x-0 top-[max(env(safe-area-inset-top),1rem)] flex flex-col items-center gap-2">
+      <div className="rounded-full bg-black/60 px-4 py-1 text-white" aria-live="polite">
+        <span className="text-xs opacity-80">{t("live.reps")}</span>{" "}
+        <span className="text-2xl font-semibold tabular-nums">{reps}</span>
+      </div>
+      {caption && (
+        <div className="rounded-full bg-primary px-4 py-1 text-sm font-medium text-white">{caption}</div>
+      )}
+    </div>
+  );
+  const voiceButton = voiceSupported() && (
+    <button
+      onClick={toggleVoice}
+      aria-label={t(voiceOn ? "voice.mute" : "voice.unmute")}
+      aria-pressed={voiceOn}
+      className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white active:scale-95"
+    >
+      {voiceOn ? <SpeakerHigh size={20} weight="bold" /> : <SpeakerSlash size={20} weight="bold" />}
     </button>
   );
 
@@ -173,7 +240,10 @@ export default function RecordPanel({
         >
           <X size={20} weight="bold" />
         </button>
-        <div className="absolute inset-x-0 bottom-[max(env(safe-area-inset-bottom),1.5rem)] flex justify-center">
+        <div className="absolute right-4 top-[max(env(safe-area-inset-top),1rem)]">{voiceButton}</div>
+        {liveHud}
+        <div className="absolute inset-x-0 bottom-[max(env(safe-area-inset-bottom),1.5rem)] flex flex-col items-center gap-2 px-4">
+          {!recording && <p className="text-center text-xs text-white/80">{hint}</p>}
           {recordButton}
         </div>
       </div>,
@@ -186,7 +256,10 @@ export default function RecordPanel({
       <div className="relative w-full max-w-md overflow-hidden rounded-xl bg-black">
         <video ref={videoRef} className="w-full" muted playsInline />
         <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+        <div className="absolute right-3 top-3">{voiceButton}</div>
+        {liveHud}
       </div>
+      <p className="text-center text-xs text-muted">{hint}</p>
       {recordButton}
     </div>
   );
