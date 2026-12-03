@@ -220,14 +220,23 @@ async function sampleFrames(
   onProgress?: (p: number) => void
 ): Promise<PoseJsonFrame[]> {
   const out: PoseJsonFrame[] = [];
+  const timing = timingEnabled();
+  let seekMs = 0, detectMs = 0;
   for (let n = 0; n < frameIndices.length; n += 1) {
     const index = frameIndices[n];
     const t = index / CANONICAL_FPS;
+    const t0 = timing ? performance.now() : 0;
     video.currentTime = t;
     await new Promise<void>((r) => { video.onseeked = () => r(); });
+    const t1 = timing ? performance.now() : 0;
     const result = await runner.detect(video, Math.round(t * 1000));
+    if (timing) { seekMs += t1 - t0; detectMs += performance.now() - t1; }
     out.push(landmarksToFrame(index, result.landmarks ?? undefined, result.worldLandmarks ?? undefined));
     onProgress?.((n + 1) / frameIndices.length);
+  }
+  if (timing) {
+    logTiming(`  ${frameIndices.length} frames, seek`, seekMs);
+    logTiming(`  ${frameIndices.length} frames, detect`, detectMs);
   }
   return out;
 }
@@ -268,7 +277,30 @@ export async function extractPoseWithReps(
   video.src = url;
 
   const coarseLoadStart = timing ? performance.now() : 0;
-  const coarseLandmarker = await createPoseInferenceRunner(LIVE_OVERLAY_TIER);
+  // The dense model starts loading NOW, alongside the coarse one, instead of after the coarse pass:
+  // its download, WASM start-up and graph build then overlap work that has to happen anyway rather
+  // than adding to the wait. Both models were already alive at the same time before this (the
+  // coarse runner is only closed in the outer `finally`), so peak memory is unchanged. Still its
+  // own instance, for the timestamp reason spelled out at pass 2 below.
+  const denseLoadStart = coarseLoadStart;
+  const denseLoad = createPoseInferenceRunner(tier);
+  if (timing) {
+    void denseLoad.then(
+      () => logTiming("dense model load (overlapped)", performance.now() - denseLoadStart),
+      () => undefined
+    );
+  }
+  // Every exit below closes whatever `denseLoad` produced, including the exits that never reach
+  // pass 2 (an over-long clip, a decode error), so an early failure cannot leak a GPU context.
+  const closeDense = () => { void denseLoad.then((runner) => runner.close(), () => undefined); };
+  let coarseLandmarker: PoseInferenceRunner;
+  try {
+    coarseLandmarker = await createPoseInferenceRunner(LIVE_OVERLAY_TIER);
+  } catch (e) {
+    closeDense();
+    URL.revokeObjectURL(url);
+    throw e;
+  }
   if (timing) logTiming("coarse model load", performance.now() - coarseLoadStart);
   try {
     await metadataReady;
@@ -306,18 +338,13 @@ export async function extractPoseWithReps(
     // extra model load when the analysis tier happens to be Lite — see Task 12 for where that
     // gets quantified.
     const denseIndices = spanFrameIndices(spans);
-    const denseLoadStart = timing ? performance.now() : 0;
-    const denseLandmarker = await createPoseInferenceRunner(tier);
-    if (timing) logTiming("dense model load", performance.now() - denseLoadStart);
-    let denseFrames: PoseJsonFrame[];
-    try {
-      const densePassStart = timing ? performance.now() : 0;
-      denseFrames = await sampleFrames(video, denseLandmarker, denseIndices,
-        (p) => onProgress?.(COARSE_PROGRESS_SHARE + p * DENSE_PROGRESS_SHARE));
-      if (timing) logTiming("dense pass", performance.now() - densePassStart);
-    } finally {
-      denseLandmarker.close();
-    }
+    const denseWaitStart = timing ? performance.now() : 0;
+    const denseLandmarker = await denseLoad;
+    if (timing) logTiming("dense model wait after coarse pass", performance.now() - denseWaitStart);
+    const densePassStart = timing ? performance.now() : 0;
+    const denseFrames = await sampleFrames(video, denseLandmarker, denseIndices,
+      (p) => onProgress?.(COARSE_PROGRESS_SHARE + p * DENSE_PROGRESS_SHARE));
+    if (timing) logTiming("dense pass", performance.now() - densePassStart);
 
     // Full-length frame list: extracted frames in place, `null` landmarks everywhere else.
     const byIndex = new Map(denseFrames.map((f) => [f.frame_index, f]));
@@ -348,6 +375,7 @@ export async function extractPoseWithReps(
     };
   } finally {
     coarseLandmarker.close();
+    closeDense();
     URL.revokeObjectURL(url);
     // Release the decoder, not just the URL: the thumbnail capture opens a second element on the
     // same clip right after this returns, and iOS caps how many video decoders a page may hold.
