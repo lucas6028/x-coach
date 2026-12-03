@@ -13,6 +13,15 @@ function pickMime(): string {
   return prefs.find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
 }
 
+// A keyframe at least this often in the recording. The analysis reads the clip by SEEKING to each
+// frame (lib/poseExtract's sampleFrames), and a seek decodes forward from the previous keyframe —
+// so its cost grows with the distance to that keyframe. Left alone, Chrome's recorder emits about
+// one keyframe per 100 frames. Measured on a 20 s squat recording (Heavy tier, desktop Edge):
+// 6 → 39 keyframes, ~293 → ~80 ms per seek, whole analysis 107 s → 45 s, file 29% larger
+// (PR #99). Chromium 113+;
+// browsers that do not know the option ignore it (it is an unknown dictionary member to them).
+const KEYFRAME_INTERVAL_MS = 500;
+
 export default function RecordPanel({
   onRecorded,
   onError,
@@ -129,7 +138,10 @@ export default function RecordPanel({
     const stream = streamRef.current;
     if (!stream) return;
     chunks.current = [];
-    const rec = new MediaRecorder(stream, { mimeType: pickMime() });
+    const rec = new MediaRecorder(stream, {
+      mimeType: pickMime(),
+      videoKeyFrameIntervalDuration: KEYFRAME_INTERVAL_MS,
+    } as MediaRecorderOptions);
     rec.ondataavailable = (e) => e.data.size && chunks.current.push(e.data);
     rec.onstop = () => onRecordedRef.current(new Blob(chunks.current, { type: rec.mimeType }));
     rec.start();

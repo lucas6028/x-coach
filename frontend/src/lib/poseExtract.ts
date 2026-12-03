@@ -220,14 +220,23 @@ async function sampleFrames(
   onProgress?: (p: number) => void
 ): Promise<PoseJsonFrame[]> {
   const out: PoseJsonFrame[] = [];
+  const timing = timingEnabled();
+  let seekMs = 0, detectMs = 0;
   for (let n = 0; n < frameIndices.length; n += 1) {
     const index = frameIndices[n];
     const t = index / CANONICAL_FPS;
+    const t0 = timing ? performance.now() : 0;
     video.currentTime = t;
     await new Promise<void>((r) => { video.onseeked = () => r(); });
+    const t1 = timing ? performance.now() : 0;
     const result = await runner.detect(video, Math.round(t * 1000));
+    if (timing) { seekMs += t1 - t0; detectMs += performance.now() - t1; }
     out.push(landmarksToFrame(index, result.landmarks ?? undefined, result.worldLandmarks ?? undefined));
     onProgress?.((n + 1) / frameIndices.length);
+  }
+  if (timing) {
+    logTiming(`  ${frameIndices.length} frames, seek`, seekMs);
+    logTiming(`  ${frameIndices.length} frames, detect`, detectMs);
   }
   return out;
 }
