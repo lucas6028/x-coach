@@ -1363,6 +1363,9 @@ const en: Dict = {
   "ninja.hud.lives": "Lives",
   "ninja.hud.combo": "{n} combo!",
   "ninja.hud.boom": "💥 BOOM",
+  "ninja.hud.missed": "Fruit dropped!",
+  "ninja.hud.mute": "Mute sound effects",
+  "ninja.hud.unmute": "Turn sound effects on",
   "ninja.hud.slice": "Swipe to slice",
 
   // Over screen
@@ -2724,6 +2727,9 @@ const zhHant: Dict = {
   "ninja.hud.lives": "生命",
   "ninja.hud.combo": "{n} 連擊！",
   "ninja.hud.boom": "💥 爆炸",
+  "ninja.hud.missed": "漏接水果！",
+  "ninja.hud.mute": "關閉音效",
+  "ninja.hud.unmute": "開啟音效",
   "ninja.hud.slice": "揮手切開",
 
   // 結算畫面

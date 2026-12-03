@@ -4,6 +4,8 @@ import {
   spawnWave,
   GRAVITY,
   FRUITS,
+  X_MIN,
+  X_MAX,
   type Entity,
 } from "../lib/ninja/physics";
 
@@ -29,6 +31,15 @@ describe("advanceEntities", () => {
     const { entities, droppedFruits } = advanceEntities([fruit({ y: 1.15, vy: 1 })], 0.3);
     expect(entities).toHaveLength(0);
     expect(droppedFruits).toBe(1);
+  });
+
+  it("returns the dropped fruit itself so the page can mark where it fell", () => {
+    const { dropped } = advanceEntities(
+      [fruit({ id: 9, x: 0.3, y: 1.15, vy: 1 }), fruit({ id: 2, kind: "bomb", y: 1.15, vy: 1 })],
+      0.3
+    );
+    expect(dropped.map((e) => e.id)).toEqual([9]);
+    expect(dropped[0].x).toBeCloseTo(0.3, 6);
   });
 
   it("does not count a bomb that falls away", () => {
@@ -66,6 +77,28 @@ describe("spawnWave", () => {
     const { entities } = spawnWave(1, seq([0, 0.05, 0.5, 0.5, 0.5]));
     expect(entities[0].kind).toBe("bomb");
     expect(entities[0].emoji).toBe("💣");
+  });
+
+  it("never launches an entity on an arc that leaves the side of the frame", () => {
+    // Worst cases: far-left start drifting hard left, far-right start drifting hard right.
+    for (const [xRoll, vxRoll] of [
+      [0, 0],
+      [0.999, 0.999],
+    ]) {
+      for (const vyRoll of [0, 0.999]) {
+        // count→1, fruit, x, vx, vy, emoji
+        const e = spawnWave(1, seq([0, 0.5, xRoll, vxRoll, vyRoll, 0])).entities[0];
+        // Fly it until it is back down at its launch height.
+        let cur = [e];
+        for (let i = 0; i < 400 && cur.length > 0; i += 1) {
+          cur = advanceEntities(cur, 0.01).entities;
+          if (cur.length > 0) {
+            expect(cur[0].x).toBeGreaterThanOrEqual(X_MIN - 0.02);
+            expect(cur[0].x).toBeLessThanOrEqual(X_MAX + 0.02);
+          }
+        }
+      }
+    }
   });
 
   it("can spawn a wave of several and increments ids", () => {

@@ -1,3 +1,4 @@
+import { SpeakerHigh, SpeakerSlash } from "@phosphor-icons/react";
 import { useI18n } from "../../lib/i18n";
 import { START_LIVES } from "../../lib/ninja/scoring";
 
@@ -8,11 +9,25 @@ interface Props {
   // Ticks up on each cut to retrigger the combo pop.
   pop: number;
   bombFlash: boolean;
+  // A fruit just fell uncut — say so, since that (not a bomb) is what costs a heart.
+  missFlash?: boolean;
+  // Sound-effects switch; the button only renders when a handler is supplied.
+  muted?: boolean;
+  onToggleMute?: () => void;
 }
 
 // In-round overlay: score + lives in the corners, a combo pop in the middle, and a bomb banner.
 // Purely a function of props.
-export default function NinjaHud({ score, combo, lives, pop, bombFlash }: Props) {
+export default function NinjaHud({
+  score,
+  combo,
+  lives,
+  pop,
+  bombFlash,
+  missFlash,
+  muted = false,
+  onToggleMute,
+}: Props) {
   const { t } = useI18n();
 
   return (
@@ -28,13 +43,20 @@ export default function NinjaHud({ score, combo, lives, pop, bombFlash }: Props)
           </p>
         </div>
 
-        <div className="rounded-xl bg-black/45 px-3 py-2 text-right backdrop-blur">
+        <div
+          className={`rounded-xl px-3 py-2 text-right backdrop-blur transition-colors ${
+            missFlash ? "bg-danger/80 ring-2 ring-danger" : "bg-black/45"
+          }`}
+        >
           <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-300">
             {t("ninja.hud.lives")}
           </p>
           <p className="text-lg leading-tight" aria-label={t("ninja.hud.lives")}>
             {Array.from({ length: START_LIVES }, (_, i) => (i < lives ? "❤️" : "🖤")).join("")}
           </p>
+          {missFlash && (
+            <p className="mt-0.5 text-xs font-bold text-white">{t("ninja.hud.missed")}</p>
+          )}
         </div>
       </div>
 
@@ -53,10 +75,23 @@ export default function NinjaHud({ score, combo, lives, pop, bombFlash }: Props)
         )}
       </div>
 
-      {/* Bottom hint */}
-      <p className="text-center font-mono text-xs uppercase tracking-[0.2em] text-zinc-300 drop-shadow">
-        {t("ninja.hud.slice")}
-      </p>
+      {/* Bottom: hint, with the sound switch tucked in the corner (the one clickable control). */}
+      <div className="relative flex items-center justify-center">
+        <p className="text-center font-mono text-xs uppercase tracking-[0.2em] text-zinc-300 drop-shadow">
+          {t("ninja.hud.slice")}
+        </p>
+        {onToggleMute && (
+          <button
+            type="button"
+            onClick={onToggleMute}
+            aria-label={t(muted ? "ninja.hud.unmute" : "ninja.hud.mute")}
+            aria-pressed={muted}
+            className="pointer-events-auto absolute bottom-0 right-0 rounded-full bg-black/45 p-2.5 text-white backdrop-blur transition-colors hover:bg-black/65"
+          >
+            {muted ? <SpeakerSlash size={18} weight="bold" /> : <SpeakerHigh size={18} weight="bold" />}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

@@ -81,4 +81,29 @@ describe("drawScene", () => {
     expect(ctx.fillText).toHaveBeenCalledWith("🍎", (1 - 0.3) * 640, 0.4 * 480);
     expect(ctx.fillRect).toHaveBeenCalledWith(0, 0, 640, 480);
   });
+
+  it("draws the explosion where the bomb was, mirrored like the bomb itself", () => {
+    const ctx = mockCtx();
+    drawScene(
+      ctx,
+      { ...emptyScene, bombFlash: 1, blast: { x: 0.3, y: 0.4, radius: 0.07, life: 1 } },
+      640,
+      480
+    );
+    expect(ctx.fillText).toHaveBeenCalledWith("💥", (1 - 0.3) * 640, 0.4 * 480);
+    expect(ctx.arc).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks each missed fruit with a ✕ at the bottom edge, kept inside the frame", () => {
+    const ctx = mockCtx();
+    drawScene(ctx, { ...emptyScene, misses: [{ x: 0.3, life: 1 }, { x: 1.4, life: 0.5 }] }, 640, 480);
+    // Two strokes of two arms each.
+    expect(ctx.stroke).toHaveBeenCalledTimes(2);
+    expect(ctx.moveTo).toHaveBeenCalledTimes(4);
+    const xs = (ctx.moveTo as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as number);
+    for (const x of xs) {
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(640);
+    }
+  });
 });
