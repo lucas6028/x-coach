@@ -237,8 +237,13 @@ demo 影片庫（`data/Fitness-AQA/Squat/Labeled_Dataset/`）是選配而且很�
 > 冷啟動的替代方案：如果讀取 SMB 上的向量庫真的在啟動延遲上顯現出來，改成把 `data/kg/` 與
 > `data/rag/vector_db/` 烘進 backend image。那需要改 `.dockerignore` — Docker 無法重新納入
 > 一個父目錄已被排除的路徑，所以 `data` 那行得先改成 `data/*`，`!data/kg` 才會生效。只有在量測
-> 證明有必要時才做；KG 與向量庫都很小，而且 embedder 是 hash-based 的
-> （`src/knowledge/rag_vector_db.py`），不會去下載任何模型。
+> 證明有必要時才做；KG 與向量庫都很小。RAG 的 embedding 模型（multilingual-e5-small，約 470 MB）
+> 已在 build 時烘進 backend image 的 `/opt/rag-models`（見 `backend/Dockerfile`），執行時以
+> `HF_HUB_OFFLINE=1` 從那裡載入，不會在冷啟動時下載。
+>
+> **向量庫換 embedding 模型時，先 `-Stage update` 再 `-Stage data`。** 查詢端依 manifest 的
+> `embedding_backend` 選模型，所以新程式讀舊向量庫沒問題；反過來（舊程式讀新向量庫）不會報錯，
+> 但排序是亂的。
 
 ### 建置與推送：在 GitHub Actions，不在 Azure
 
