@@ -52,12 +52,15 @@ describe("sliceEntities", () => {
     expect(r.slicedFruits.map((e) => e.id)).toEqual([1]);
     expect(r.remaining.map((e) => e.id)).toEqual([2]);
     expect(r.bombHit).toBe(false);
+    expect(r.bomb).toBeNull();
   });
 
   it("flags a bomb hit and removes the bomb", () => {
     const bomb = fruit({ id: 3, kind: "bomb", emoji: "💣" });
     const r = sliceEntities([bomb], [through]);
     expect(r.bombHit).toBe(true);
+    // The struck bomb is handed back so the blast can be drawn where it was.
+    expect(r.bomb).toBe(bomb);
     expect(r.slicedFruits).toHaveLength(0);
     expect(r.remaining).toHaveLength(0);
   });

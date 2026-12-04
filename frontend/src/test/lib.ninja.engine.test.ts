@@ -3,10 +3,11 @@ import {
   createGameState,
   stepGame,
   SPAWN_BASE_MS,
+  MAX_STEP_MS,
   type GameState,
 } from "../lib/ninja/engine";
 import { START_LIVES, sliceScore } from "../lib/ninja/scoring";
-import type { Entity } from "../lib/ninja/physics";
+import { GRAVITY, type Entity } from "../lib/ninja/physics";
 import type { Blade } from "../lib/ninja/slice";
 
 function fruit(over: Partial<Entity> = {}): Entity {
@@ -82,6 +83,9 @@ describe("stepGame", () => {
     expect(out.state.over).toBe(true);
     expect(out.bombFlash).toBe(true);
     expect(out.state.score).toBe(0);
+    // The bomb is surfaced (with its position) so the page can show the blast on the spot.
+    expect(out.bomb?.kind).toBe("bomb");
+    expect(out.bomb?.x).toBe(0.5);
   });
 
   it("still awards and bursts fruits cut in the same swipe that also hits a bomb", () => {
@@ -103,6 +107,20 @@ describe("stepGame", () => {
     expect(out.state.lives).toBe(2);
     expect(out.state.combo).toBe(0);
     expect(out.state.over).toBe(false);
+    // The missed fruit is reported, and no bomb was involved.
+    expect(out.missedFruits.map((e) => e.id)).toEqual([1]);
+    expect(out.bomb).toBeNull();
+  });
+
+  it("does not fast-forward fruits off the board across a long stall", () => {
+    // Mid-air and falling: a real 3 s of physics would carry it far past the bottom edge.
+    const s = idle(1000, { entities: [fruit({ y: 0.5, vy: 0.2 })], lives: 3 });
+    const out = stepGame(s, input({ dtMs: 3000 }));
+    expect(out.state.lives).toBe(3);
+    expect(out.missedFruits).toEqual([]);
+    expect(out.state.entities).toHaveLength(1);
+    const dt = MAX_STEP_MS / 1000;
+    expect(out.state.entities[0].y).toBeCloseTo(0.5 + (0.2 + GRAVITY * dt) * dt, 6);
   });
 
   it("ends the game when the last life is lost", () => {

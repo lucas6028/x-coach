@@ -12,6 +12,11 @@ export const SPAWN_BASE_MS = 1300;
 export const SPAWN_MIN_MS = 520;
 export const SPAWN_RAMP_MS = 8;
 
+// Longest physics step one frame may take. A detection stall (GPU hiccup, GC, a backgrounded tab)
+// would otherwise fast-forward fruits past the bottom edge while the player had no chance to
+// swing — a life lost to lag, not to a miss. Past this the game simply slows down instead.
+export const MAX_STEP_MS = 120;
+
 export type GameState = {
   entities: Entity[];
   nextId: number;
@@ -58,21 +63,34 @@ export type StepResult = {
   bombFlash: boolean;
   // The actual fruits cut this frame, so the page can burst each into flying halves.
   slicedFruits: Entity[];
+  // Fruits that fell uncut this frame (each cost a life), so the page can mark where.
+  missedFruits: Entity[];
+  // The bomb that was struck this frame (already removed from the board), or null.
+  bomb: Entity | null;
 };
 
 // Advance the game by one frame. Returns a new state (the input is not mutated).
 export function stepGame(state: GameState, input: FrameInput): StepResult {
   const { blades, dtMs, now, rng } = input;
   const s: GameState = { ...state };
-  if (s.over) return { state: s, sliceFlash: 0, bombFlash: false, slicedFruits: [] };
+  if (s.over) {
+    return {
+      state: s,
+      sliceFlash: 0,
+      bombFlash: false,
+      slicedFruits: [],
+      missedFruits: [],
+      bomb: null,
+    };
+  }
 
-  const dt = dtMs / 1000;
+  const dt = Math.min(dtMs, MAX_STEP_MS) / 1000;
 
   // 1) Slice against current positions.
   let sliceFlash = 0;
   let cutFruits: Entity[] = [];
   if (blades.length > 0) {
-    const { slicedFruits, bombHit, remaining } = sliceEntities(s.entities, blades);
+    const { slicedFruits, bomb, remaining } = sliceEntities(s.entities, blades);
     s.entities = remaining;
     if (slicedFruits.length > 0) {
       cutFruits = slicedFruits;
@@ -87,9 +105,16 @@ export function stepGame(state: GameState, input: FrameInput): StepResult {
     }
     // A swipe can cut a bomb and adjacent fruits in the same frame — award/burst those fruits
     // before ending the round, instead of discarding them.
-    if (bombHit) {
+    if (bomb) {
       s.over = true;
-      return { state: s, sliceFlash, bombFlash: true, slicedFruits: cutFruits };
+      return {
+        state: s,
+        sliceFlash,
+        bombFlash: true,
+        slicedFruits: cutFruits,
+        missedFruits: [],
+        bomb,
+      };
     }
   }
 
@@ -114,5 +139,12 @@ export function stepGame(state: GameState, input: FrameInput): StepResult {
     s.spawnAt = now + interval;
   }
 
-  return { state: s, sliceFlash, bombFlash: false, slicedFruits: cutFruits };
+  return {
+    state: s,
+    sliceFlash,
+    bombFlash: false,
+    slicedFruits: cutFruits,
+    missedFruits: adv.dropped,
+    bomb: null,
+  };
 }

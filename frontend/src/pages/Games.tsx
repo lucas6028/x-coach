@@ -7,15 +7,19 @@ import {
   HandWaving,
   Knife,
   Lightning,
+  MaskHappy,
   Trophy,
+  Warning,
   type Icon,
 } from "@phosphor-icons/react";
 import AppLayout from "../components/AppLayout";
 import { useI18n } from "../lib/i18n";
+import { useLiffContext } from "../lib/liffContext";
 import { loadCalories } from "../lib/calorieStore";
 import { bestScore as bestNinjaScore } from "../lib/ninja/leaderboard";
 import { bestScore as bestBlastScore } from "../lib/blast/leaderboard";
 import { loadLeaderboard as loadSixBoard } from "../lib/sixseven/leaderboard";
+import { bestScore as bestWebScore } from "../lib/webslinger/leaderboard";
 import type { GameId } from "../lib/calories";
 
 interface GameCard {
@@ -37,6 +41,7 @@ interface GameCard {
 export default function Games() {
   const { t } = useI18n();
   const reduce = useReducedMotion();
+  const { isInClient } = useLiffContext();
 
   const totals = loadCalories();
   const bestSix = loadSixBoard()[0]?.count ?? 0;
@@ -67,6 +72,18 @@ export default function Games() {
       bestLabelKey: "games.stat.bestCount",
     },
     {
+      id: "webslinger",
+      to: "/web-slinger",
+      emoji: "🕸️",
+      gradient: "from-rose-700/30 via-slate-700/20 to-sky-400/10",
+      icon: MaskHappy,
+      titleKey: "web.title",
+      descKey: "games.web.desc",
+      tagKey: "web.badge",
+      best: bestWebScore(),
+      bestLabelKey: "games.stat.bestScore",
+    },
+    {
       id: "blast",
       to: "/blast",
       emoji: "⚡",
@@ -81,7 +98,7 @@ export default function Games() {
   ];
 
   return (
-    <AppLayout title={t("games.title")}>
+    <AppLayout>
       <div className="flex-1 overflow-y-auto scrollbar-thin">
         <motion.div
           initial={reduce ? false : { opacity: 0, y: 14 }}
@@ -97,6 +114,15 @@ export default function Games() {
             {t("games.heading")}
           </h2>
           <p className="mt-3 max-w-xl leading-relaxed text-muted">{t("games.sub")}</p>
+
+          {/* Inside LINE, getUserMedia can hang on iOS (see lib/camera). The games already
+              recover from that after the fact; this warns before the player commits. */}
+          {isInClient && (
+            <div className="mt-5 flex items-start gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/[0.07] p-4">
+              <Warning size={20} weight="fill" className="mt-0.5 shrink-0 text-amber-400" />
+              <p className="text-sm leading-relaxed text-muted">{t("games.liffCameraHint")}</p>
+            </div>
+          )}
 
           {/* Lifetime calorie total across every game. */}
           <div className="mt-7 flex items-center gap-4 rounded-2xl border border-orange-500/20 bg-gradient-to-br from-orange-500/[0.08] to-amber-400/[0.04] p-5">

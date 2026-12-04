@@ -18,11 +18,11 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.app import config, settings
 from backend.app.auth import CurrentUser, get_admin_user, get_current_user
-from backend.app.services import runtime_config, store
+from backend.app.services import line_admin, model_catalog, runtime_config, store
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -38,7 +38,10 @@ def _effective_settings() -> dict[str, Any]:
     return {
         "llm": {
             "llm_models": settings.chat_models(),
-            "llm_followup_model": settings.followup_chat_model(),
+            # RAW configured value, not availability-filtered (``followup_chat_model()``): the edit
+            # form must show what an admin configured even when the live catalog currently marks it
+            # unavailable, so a dead pin doesn't just silently disappear from the form.
+            "llm_followup_model": settings.configured_followup_model(),
             "llm_base_url": settings.chat_base_url(),
             "chat_temperature": settings.chat_temperature(),
             "chat_timeout": settings.chat_timeout(),
@@ -51,6 +54,11 @@ def _effective_settings() -> dict[str, Any]:
         },
         "analyze": {
             "allowed_upload_suffixes": list(settings.allowed_upload_suffixes()),
+            # The upload limits, in BYTES (the key names carry the unit so nothing has to guess).
+            # Both are genuinely retunable at runtime — the getters read the overrides on every
+            # call, so a PUT here takes effect on the next upload with no redeploy.
+            "max_upload_bytes": settings.max_upload_bytes(),
+            "user_storage_quota_bytes": settings.user_storage_quota_bytes(),
             # READ-ONLY display value: the semaphore is fixed at import from the env var (see
             # routers/analyze), so this is never overridable — it is surfaced purely so the admin UI
             # can show the effective ceiling. It is sourced from the env constant and never written.
@@ -79,6 +87,8 @@ def _default_settings() -> dict[str, Any]:
         },
         "analyze": {
             "allowed_upload_suffixes": list(settings._DEFAULT_UPLOAD_SUFFIXES),
+            "max_upload_bytes": settings._DEFAULT_MAX_UPLOAD_BYTES,
+            "user_storage_quota_bytes": settings._DEFAULT_USER_STORAGE_QUOTA_BYTES,
             "max_concurrent_analyses": config.MAX_CONCURRENT_ANALYSES,
         },
     }
@@ -116,6 +126,20 @@ class AdminSettingsUpdate(BaseModel):
     # fixed at import from the env var and an override never applied, so the PUT no longer accepts it.
     # It remains a READ-ONLY, env-sourced display value in the GET payload (see ``_effective_settings``).
     allowed_upload_suffixes: list[str] | None = None
+    # Upload limits in BYTES. The bounds are the settings module's own clamp constants rather than
+    # literals so the two can't drift: ``_coerce_int`` CLAMPS instead of rejecting, so this validator
+    # is the layer that turns an out-of-range PUT into a 422, while the clamp keeps a direct-DB write
+    # contained to the same window. Sharing one pair of constants is what makes those agree.
+    max_upload_bytes: int | None = Field(
+        default=None,
+        ge=settings._MIN_MAX_UPLOAD_BYTES,
+        le=settings._MAX_MAX_UPLOAD_BYTES,
+    )
+    user_storage_quota_bytes: int | None = Field(
+        default=None,
+        ge=settings._MIN_USER_STORAGE_QUOTA_BYTES,
+        le=settings._MAX_USER_STORAGE_QUOTA_BYTES,
+    )
 
     @field_validator("llm_models")
     @classmethod
@@ -173,6 +197,65 @@ def put_admin_settings(
     return _settings_payload()
 
 
+@router.get("/llm/models")
+def admin_llm_models(refresh: bool = False, user: CurrentUser = Depends(get_admin_user)) -> dict:
+    """Provider model catalog + live per-model availability, for the admin LLM status panel.
+
+    ``refresh=true`` runs ``model_catalog.refresh()`` SYNCHRONOUSLY before building the response --
+    a deliberate exception to every other read in this module (``catalog_ids()`` never blocks): an
+    admin clicking "recheck" wants the freshest answer this request, not the cached one. Safe as a
+    plain ``def`` endpoint because FastAPI runs sync path functions in a threadpool, so this doesn't
+    block the event loop.
+
+    ``models`` is built from the RAW configured lists (``chat_models()`` /
+    ``configured_followup_model()``), never the availability-filtered ones — an admin editing the
+    picker needs to see every configured id, including a dead one, or there would be no way to
+    notice (let alone fix) a pinned model going down. The first configured model is tagged
+    ``"default"``, the rest ``"option"``; the configured follow-up model gets ``"followup"`` merged
+    onto its existing entry if it's already in the list, or appended as its own entry otherwise. No
+    secret (the LLM API key) ever appears here.
+    """
+    if refresh:
+        model_catalog.refresh()
+
+    raw_models = settings.chat_models()
+    followup = settings.configured_followup_model()
+
+    order: list[str] = []
+    entries: dict[str, dict[str, Any]] = {}
+    for i, model_id in enumerate(raw_models):
+        st = model_catalog.model_status(model_id)
+        entries[model_id] = {
+            "id": model_id,
+            "roles": ["default"] if i == 0 else ["option"],
+            "status": st["status"],
+            "expires": st["expires"],
+            "detail": st["detail"],
+        }
+        order.append(model_id)
+
+    if followup in entries:
+        entries[followup]["roles"].append("followup")
+    else:
+        st = model_catalog.model_status(followup)
+        entries[followup] = {
+            "id": followup,
+            "roles": ["followup"],
+            "status": st["status"],
+            "expires": st["expires"],
+            "detail": st["detail"],
+        }
+        order.append(followup)
+
+    return {
+        "base_url": settings.chat_base_url(),
+        "catalog": model_catalog.catalog_state(),
+        "effective_default": settings.default_chat_model(),
+        "effective_followup": settings.followup_chat_model(),
+        "models": [entries[m] for m in order],
+    }
+
+
 # ---------------------------------------------------------------------------------------------------
 # P3 — read-only user oversight, in-app role assignment, and the system-status dashboard.
 # ---------------------------------------------------------------------------------------------------
@@ -185,9 +268,24 @@ def list_admin_users(user: CurrentUser = Depends(get_admin_user)) -> dict:
 
 
 class RoleUpdate(BaseModel):
-    """Body for the role toggle: ``make_admin`` True grants the admin role, False revokes it."""
+    """Body for the role toggle. ``make_admin`` True/False grants/revokes admin; ``make_clinician``
+    does the same for the clinician role (the clinic migration's second role); ``enable_nlf`` does
+    the same for the 'nlf_user' role (opts a user into the NLF 3D view). All three are optional so
+    the ORIGINAL ``{make_admin}``-only request shape keeps working unmodified, but at least one must
+    be given -- an empty body changes nothing and is a client bug, not a silent no-op.
+    """
 
-    make_admin: bool
+    make_admin: bool | None = None
+    make_clinician: bool | None = None
+    enable_nlf: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_role(self) -> "RoleUpdate":
+        if self.make_admin is None and self.make_clinician is None and self.enable_nlf is None:
+            raise ValueError(
+                "At least one of make_admin, make_clinician or enable_nlf is required."
+            )
+        return self
 
 
 @router.put("/users/{user_id}/role")
@@ -196,24 +294,39 @@ def set_admin_role(
     body: RoleUpdate,
     user: CurrentUser = Depends(get_admin_user),
 ) -> dict:
-    """Grant/revoke another user's admin role. An admin may NOT revoke their OWN role (anti-lockout).
+    """Grant/revoke another user's admin and/or clinician role.
 
-    The self-demote guard is a UX/safety backstop against locking the last admin out of the panel; the
-    write itself is still RLS-gated on ``is_admin(auth.uid())`` in Postgres.
+    An admin may NOT revoke their OWN admin role (anti-lockout) -- that guard, and the last-admin
+    guard, apply only when ``make_admin`` is explicitly ``False``; a request that only touches
+    ``make_clinician`` (including an admin granting THEMSELVES clinician, which is allowed) never
+    trips them. The self-demote/last-admin guards are a UX/safety backstop against locking the last
+    admin out of the panel; the writes themselves are still RLS-gated in Postgres (``is_admin`` is
+    the only role ``user_roles`` INSERT/DELETE policy lets write the table at all, so a clinician
+    grant/revoke also runs as an admin action).
     """
-    if user_id == user.id and not body.make_admin:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You cannot remove your own admin role.",
+    if body.make_admin is False:
+        if user_id == user.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot remove your own admin role.",
+            )
+        if store.count_admins(token=user.token) <= 1:
+            # Anti-lockout: refuse a revoke that would leave the project with zero admins. This
+            # closes the UI-driven path; a truly concurrent double-demote is a residual race
+            # acceptable at this scale.
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot remove the last admin.",
+            )
+
+    if body.make_admin is not None:
+        store.set_user_role(token=user.token, user_id=user_id, make_admin=body.make_admin)
+    if body.make_clinician is not None:
+        store.set_clinician_role(
+            token=user.token, user_id=user_id, make_clinician=body.make_clinician
         )
-    if not body.make_admin and store.count_admins(token=user.token) <= 1:
-        # Anti-lockout: refuse a revoke that would leave the project with zero admins. This closes the
-        # UI-driven path; a truly concurrent double-demote is a residual race acceptable at this scale.
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot remove the last admin.",
-        )
-    store.set_user_role(token=user.token, user_id=user_id, make_admin=body.make_admin)
+    if body.enable_nlf is not None:
+        store.set_nlf_access(token=user.token, user_id=user_id, enabled=body.enable_nlf)
     return {"ok": True}
 
 
@@ -242,3 +355,59 @@ def admin_overview(user: CurrentUser = Depends(get_admin_user)) -> dict:
         "total_users": len(users),
         "total_analyses": total_analyses,
     }
+
+
+@router.get("/line/status")
+def admin_line_status(user: CurrentUser = Depends(get_admin_user)) -> dict:
+    """LINE connection status + this month's push-message quota (admin-only; read-only).
+
+    Never returns a secret: the channel access token is used server-side (in ``line_admin``) to
+    read LINE's quota endpoints, and the channel secret / service_role key are never touched.
+    ``channel_id`` is the non-secret LINE Login channel id, surfaced only so an admin can confirm
+    which channel is wired. When messaging isn't configured we skip the LINE call entirely; when it
+    is configured but a read fails, that field is ``None`` and its ``*_error`` companion flags it.
+
+    EVERY nullable read gets an error companion: without one the UI can't tell "not configured" from
+    "the read failed", so it renders nothing — silently hiding the exact misconfiguration this panel
+    exists to surface (a dead webhook would erase its own card, and with it the Test button).
+    """
+    s = settings.get_settings()
+    configured = s.line_messaging_configured
+    quota = line_admin.fetch_quota() if configured else None
+    bot_info = line_admin.fetch_bot_info() if configured else None
+    webhook = line_admin.fetch_webhook() if configured else None
+    delivery = line_admin.fetch_delivery() if configured else None
+
+    def unreachable(value: object | None) -> str | None:
+        return "unreachable" if (configured and value is None) else None
+
+    return {
+        "messaging_configured": configured,
+        "login_configured": s.line_login_configured,
+        "channel_id": s.line_channel_id,
+        "quota": quota,
+        "quota_error": unreachable(quota),
+        "bot_info": bot_info,
+        "bot_info_error": unreachable(bot_info),
+        "webhook": webhook,
+        "webhook_error": unreachable(webhook),
+        "delivery": delivery,
+        "delivery_error": unreachable(delivery),
+    }
+
+
+@router.post("/line/webhook-test")
+def admin_line_webhook_test(user: CurrentUser = Depends(get_admin_user)) -> dict:
+    """Ask LINE to POST a test event to the configured webhook and report the result (admin-only).
+
+    This has a side effect (LINE delivers a test event), so it is a distinct POST triggered only by an
+    explicit admin action — never by the status read. Returns no secret.
+
+    ``error`` names the failure kind (``unauthorized`` / ``rate_limited`` / ``no_endpoint`` /
+    ``unreachable``): this is the panel's one active probe, so it is where an admin gets told WHY.
+    """
+    s = settings.get_settings()
+    if not s.line_messaging_configured:
+        return {"result": None, "error": "not_configured"}
+    result, error = line_admin.test_webhook()
+    return {"result": result, "error": error}
