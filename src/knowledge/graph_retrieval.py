@@ -5,6 +5,7 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -91,11 +92,56 @@ class EdgeRecord:
         }
 
 
-def load_graph(graph_file: Path = DEFAULT_GRAPH_FILE) -> nx.MultiDiGraph:
-    graph = nx.read_graphml(graph_file)
+# Labels whose 1-hop neighbours are what GraphScene renders around a fault
+# (causes / risks / corrections / evidence). A fault with zero such neighbours has
+# no graph to show — used to compute per-fault connectivity for the Explore browser.
+FAULT_NEIGHBOR_LABELS = frozenset({"Cause", "Risk", "Cue", "EvidenceSignal"})
+
+
+@lru_cache(maxsize=8)
+def _read_graph_cached(path_str: str, _mtime: float) -> nx.MultiDiGraph:
+    graph = nx.read_graphml(path_str)
     if not graph.is_multigraph():
         graph = nx.MultiDiGraph(graph)
     return graph
+
+
+def load_graph(graph_file: Path = DEFAULT_GRAPH_FILE) -> nx.MultiDiGraph:
+    """Load a KG graphml, memoised by (path, mtime) so repeated queries in one process
+    don't re-parse the 2000+ node file. Callers MUST treat the result as read-only —
+    it is a shared instance. The mtime key invalidates the cache when the file is rebuilt."""
+    path = Path(graph_file)
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return _read_graph_cached(str(path), mtime)
+
+
+def list_movement_faults(
+    graph_file: Path = DEFAULT_GRAPH_FILE, movement: str | None = None
+) -> list[dict[str, Any]]:
+    """Every ``Fault`` node for a movement, by the ``movement`` node attribute (not traversal,
+    which under- or over-counts), each with its 1-hop ``connectivity`` — the count of distinct
+    Cause/Risk/Cue/EvidenceSignal neighbours GraphScene would render. connectivity == 0 means the
+    fault has no graph to show yet. Sorted by display name."""
+    graph = load_graph(graph_file)
+    faults: list[dict[str, Any]] = []
+    for node_id, attrs in graph.nodes(data=True):
+        if str(attrs.get("label")) != "Fault":
+            continue
+        if movement is not None and str(attrs.get("movement")) != movement:
+            continue
+        neighbours: set[str] = set()
+        for _, target in graph.out_edges(node_id):
+            if str(graph.nodes[target].get("label")) in FAULT_NEIGHBOR_LABELS:
+                neighbours.add(target)
+        for source, _ in graph.in_edges(node_id):
+            if str(graph.nodes[source].get("label")) in FAULT_NEIGHBOR_LABELS:
+                neighbours.add(source)
+        faults.append({"name": str(attrs.get("name", node_id)), "connectivity": len(neighbours)})
+    faults.sort(key=lambda f: str(f["name"]).lower())
+    return faults
 
 
 def build_lookup(graph: nx.MultiDiGraph) -> dict[str, set[str]]:
@@ -227,6 +273,7 @@ def summarize_seed(graph: nx.MultiDiGraph, seed: str, edges: list[EdgeRecord]) -
         grouped[bucket].append(
             {
                 "node_id": counterpart,
+                "name": str(graph.nodes[counterpart].get("name", counterpart)),
                 "label": counterpart_label,
                 "relation": edge.relation,
                 "direction": edge.direction,
@@ -253,6 +300,7 @@ def summarize_seed(graph: nx.MultiDiGraph, seed: str, edges: list[EdgeRecord]) -
     return {
         "seed": {
             "node_id": seed,
+            "name": str(graph.nodes[seed].get("name", seed)),
             "label": str(graph.nodes[seed].get("label", "Unknown")),
         },
         "summary": deduped_grouped,
@@ -285,6 +333,7 @@ def retrieve_graph_context(
     nodes_payload = [
         {
             "node_id": node_id,
+            "name": str(graph.nodes[node_id].get("name", node_id)),
             "label": str(graph.nodes[node_id].get("label", "Unknown")),
         }
         for node_id in sorted(subgraph_nodes)
@@ -301,6 +350,94 @@ def retrieve_graph_context(
             "nodes": nodes_payload,
             "edges": subgraph_edges,
         },
+    }
+
+
+def dump_full_graph(
+    graph_file: Path = DEFAULT_GRAPH_FILE,
+    *,
+    movement: str | None = None,
+    label: str | None = None,
+) -> dict[str, Any]:
+    """Dump the WHOLE knowledge graph (optionally filtered), for a browse-everything view rather
+    than the seed-and-hop retrieval above. Read-only over the shared cached graph — builds plain
+    lists/sets instead of mutating it.
+
+    Filtering: `movement`, when given, keeps every node scoped to that movement plus any `shared`
+    node reachable in exactly one hop from a kept movement node (not every shared node in the
+    graph). `label`, when given, additionally restricts to that node label. An edge survives iff
+    both endpoints survive. Output is sorted so repeated calls are byte-identical.
+    """
+    graph = load_graph(graph_file)
+    total_nodes = graph.number_of_nodes()
+    total_edges = graph.number_of_edges()
+
+    if movement is not None:
+        movement_nodes = {
+            node_id
+            for node_id, attrs in graph.nodes(data=True)
+            if str(attrs.get("movement")) == movement
+        }
+        shared_neighbors: set[str] = set()
+        for node_id in movement_nodes:
+            for _, target in graph.out_edges(node_id):
+                if str(graph.nodes[target].get("movement")) == "shared":
+                    shared_neighbors.add(target)
+            for source, _ in graph.in_edges(node_id):
+                if str(graph.nodes[source].get("movement")) == "shared":
+                    shared_neighbors.add(source)
+        kept_ids = movement_nodes | shared_neighbors
+    else:
+        kept_ids = set(graph.nodes())
+
+    if label is not None:
+        kept_ids = {node_id for node_id in kept_ids if str(graph.nodes[node_id].get("label")) == label}
+
+    nodes_payload = [
+        {
+            "node_id": node_id,
+            "name": str(graph.nodes[node_id].get("name", node_id)),
+            "label": str(graph.nodes[node_id].get("label", "Unknown")),
+            "movement": str(graph.nodes[node_id].get("movement", "")),
+        }
+        for node_id in kept_ids
+    ]
+    nodes_payload.sort(key=lambda n: (n["label"], n["name"]))
+
+    edges_payload = [
+        {
+            "source": str(source),
+            "target": str(target),
+            "relation": str(attrs.get("type", "RELATED_TO")),
+        }
+        for source, target, attrs in graph.edges(data=True)
+        if source in kept_ids and target in kept_ids
+    ]
+    edges_payload.sort(key=lambda e: (e["source"], e["relation"], e["target"]))
+
+    labels_count: dict[str, int] = defaultdict(int)
+    movements_count: dict[str, int] = defaultdict(int)
+    for node in nodes_payload:
+        labels_count[node["label"]] += 1
+        movements_count[node["movement"]] += 1
+    relations_count: dict[str, int] = defaultdict(int)
+    for edge in edges_payload:
+        relations_count[edge["relation"]] += 1
+
+    return {
+        "graph_file": str(graph_file),
+        "movement": movement,
+        "label": label,
+        "counts": {
+            "nodes": len(nodes_payload),
+            "edges": len(edges_payload),
+            "labels": dict(labels_count),
+            "relations": dict(relations_count),
+            "movements": dict(movements_count),
+        },
+        "total": {"nodes": total_nodes, "edges": total_edges},
+        "nodes": nodes_payload,
+        "edges": edges_payload,
     }
 
 

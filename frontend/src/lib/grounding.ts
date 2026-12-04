@@ -36,5 +36,21 @@ export function buildChatContext(analysis: Analysis): ChatContext {
     fault_count: analysis.detections.length,
     quality: analysis.quality || {},
     faults,
+    // So the coach is grounded in the movement whose rules actually ran, not "squat" by
+    // assumption. Absent for analyses predating per-movement selection; the backend falls back.
+    movement: analysis.movement,
+    // The uncompressed analysis, for the backend's `get_analysis` tool: the exact measured values
+    // and the complete retrieved passages this function summarises away above. `pose` is excluded —
+    // it is by far the heaviest block and the coach has no use for raw landmarks.
+    detail: {
+      metadata: analysis.metadata,
+      quality: analysis.quality,
+      view: analysis.view,
+      detections: analysis.detections,
+      retrievals: analysis.retrievals,
+    },
+    // WP4: forwarded so the backend can gate rehab mode (see ChatContext.analysis_id). Absent for
+    // an anonymous or not-yet-persisted upload, same as `analysis.analysis_id` itself.
+    analysis_id: analysis.analysis_id ?? undefined,
   };
 }
