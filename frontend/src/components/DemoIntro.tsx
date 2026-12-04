@@ -1,4 +1,4 @@
-import { Brain, Graph, PersonSimpleRun, Sparkle, WarningCircle, type Icon } from "@phosphor-icons/react";
+import { WarningCircle } from "@phosphor-icons/react";
 import { motion, useReducedMotion } from "motion/react";
 import { movementLabel, useI18n } from "../lib/i18n";
 import CaptureStudio from "./CaptureStudio";
@@ -31,14 +31,8 @@ interface Props {
   record?: boolean;
 }
 
-const STEPS: { Icon: Icon; titleKey: string; bodyKey: string }[] = [
-  { Icon: PersonSimpleRun, titleKey: "demo.get1.title", bodyKey: "demo.get1.body" },
-  { Icon: Brain, titleKey: "demo.get2.title", bodyKey: "demo.get2.body" },
-  { Icon: Graph, titleKey: "demo.get3.title", bodyKey: "demo.get3.body" },
-];
-
-// The studio's pre-analysis state, in the reference palette: actions on the left, an
-// expectation-setting "what comes back" panel on the right. The movement selector that used to
+// The studio's pre-analysis state, in the reference palette: actions on the left, the movement's
+// own guide (steps + common mistakes) on the right. The movement selector that used to
 // sit above the dropzone now lives in the page header, so there is exactly one of it.
 export default function DemoIntro({
   onBlob,
@@ -64,11 +58,11 @@ export default function DemoIntro({
       caption += ` · ${t("app.progress.eta", { sec: progress.remainingSec })}`;
     }
   }
-  // The guide only replaces the "what comes back" card once an analysis is actually running AND the
-  // catalog has confirmed the movement — see the note on the right column below. Hoisted because
-  // the column's width depends on it too: the guide is a reading panel and gets more room than the
-  // three-line promise it stands in for.
-  const showGuide = loading && movementsLoaded && !movementError && hasMovementGuide(movement);
+  // The right column is the movement's guide — the same panel before, during and after an upload
+  // (it used to be a generic "what comes back" promise until an analysis started). It waits for the
+  // catalog to confirm the movement, since naming steps before that could describe a movement the
+  // backend will reject, and stays out entirely for a movement with no authored guide.
+  const showGuide = movementsLoaded && !movementError && hasMovementGuide(movement);
 
   return (
     <div className="mt-2 flex-1 overflow-y-auto scrollbar-thin">
@@ -134,42 +128,12 @@ export default function DemoIntro({
           </div>
         </div>
 
-        {/* Right: what the demo returns — the reference's tinted icon-header strip over a
-            divided list, lifted by a soft card shadow. While an analysis is actually running this
-            column switches to the movement's own steps and common mistakes (WhileYouWait): the
-            promise of what comes back is worth reading before you upload, not during the ~20s wait.
-            The `!movementsLoaded` branch is deliberately NOT included — that runs before the
-            catalog confirms the movement, so movement-specific content there could name the wrong
-            thing. Movements with no authored guide keep the default panel. */}
-        <div className={`lg:shrink-0 ${showGuide ? "lg:w-[26rem]" : "lg:w-80"}`}>
-          {showGuide ? (
+        {/* Right: the movement's steps and common mistakes (see `showGuide`). */}
+        {showGuide && (
+          <div className="lg:w-[26rem] lg:shrink-0">
             <WhileYouWait movement={movement} />
-          ) : (
-          <div className="glass-panel xc-pop overflow-hidden rounded-[18px]">
-            <div className="flex items-center gap-2.5 border-b border-white/70 bg-white/50 px-5 py-4">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#f0eaff] text-primary">
-                <Sparkle size={18} weight="duotone" />
-              </span>
-              <p className="font-display text-sm font-semibold text-[#1e2142]">
-                {t("demo.getTitle")}
-              </p>
-            </div>
-            <div className="divide-y divide-white/70">
-              {STEPS.map((s) => (
-                <div key={s.titleKey} className="flex items-start gap-4 p-5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#f0eaff] text-primary">
-                    <s.Icon size={22} weight="duotone" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="font-medium text-[#1e2142]">{t(s.titleKey)}</p>
-                    <p className="mt-1 text-sm leading-snug text-[#59648f]">{t(s.bodyKey)}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
-          )}
-        </div>
+        )}
       </motion.div>
     </div>
   );

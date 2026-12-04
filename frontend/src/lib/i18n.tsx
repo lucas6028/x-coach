@@ -287,19 +287,13 @@ const en: Dict = {
   // Demo onboarding (empty state)
   "demo.heading": "Analyze your {movement} in about 20 seconds.",
   "demo.sub": "Upload or record a clip. You get a skeleton overlay, a fault timeline, and coaching feedback x-coach can trace to the cause.",
-  "demo.getTitle": "What comes back",
-  "demo.get1.title": "Skeleton and faults",
-  "demo.get1.body": "Pose overlay with every detected fault marked on the timeline.",
-  "demo.get2.title": "Grounded feedback",
-  "demo.get2.body": "An observation, a likely cause, and a corrective cue per fault.",
-  "demo.get3.title": "Knowledge graph",
-  "demo.get3.body": "The retrieval path that links each symptom to its cause.",
   "demo.errorTitle": "That clip did not go through",
 
-  // The panel that replaces "what comes back" while an analysis runs (components/WhileYouWait.tsx).
-  // Only the chrome is here — the steps and mistakes themselves come from lib/movementDetail.ts and
-  // lib/movementMistakes.ts, and the two tab labels are reused from the detail page's own tabs.
-  "wait.title": "While you wait",
+  // The studio's right-column movement guide (components/WhileYouWait.tsx), shown before, during and
+  // after an analysis. Only the chrome is here — the steps and mistakes themselves come from
+  // lib/movementDetail.ts and lib/movementMistakes.ts, and the two tab labels are reused from the
+  // detail page's own tabs.
+  "wait.title": "Movement guide",
   "wait.sub": "{movement} — the pattern and what usually goes wrong",
   "wait.full": "Full guide",
 
@@ -1703,16 +1697,9 @@ const zhHant: Dict = {
   // Demo onboarding (empty state)
   "demo.heading": "約 20 秒，分析一段 {movement}。",
   "demo.sub": "上傳影片或直接錄一段。你會看到骨架疊圖、問題時間軸，以及附上原因的教練建議。",
-  "demo.getTitle": "你會得到",
-  "demo.get1.title": "骨架與動作問題",
-  "demo.get1.body": "骨架疊圖會在時間軸上標出每個偵測到的動作問題。",
-  "demo.get2.title": "有據回饋",
-  "demo.get2.body": "每個動作問題都有觀察結果、可能原因和改善提示。",
-  "demo.get3.title": "知識圖譜",
-  "demo.get3.body": "帶你看系統怎麼從動作問題找到可能原因。",
   "demo.errorTitle": "這段影片處理失敗",
 
-  "wait.title": "等待分析的時候",
+  "wait.title": "動作要點",
   "wait.sub": "{movement}：正確做法，以及常見的錯誤",
   "wait.full": "完整說明",
 

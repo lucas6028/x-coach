@@ -5,11 +5,9 @@ import { movementLabel, useI18n } from "../lib/i18n";
 import { movementDetail } from "../lib/movementDetail";
 import { movementMistakes } from "../lib/movementMistakes";
 
-// The studio's "beside the loader" panel: while an analysis runs, the right column stops promising
-// what comes back and instead shows what the user was just filmed doing — this movement's steps and
-// the mistakes the analyzer can actually report. The wait is ~20s of dead time next to a running
-// mascot; this is the one moment the user is guaranteed to be looking at the screen with nothing to
-// do, so it is where a reminder of the correct pattern is worth the most.
+// The studio's right-column movement guide: this movement's steps and the mistakes the analyzer can
+// actually report. Shown before an upload (what to film) and kept through the ~20s analysis wait, so
+// the panel does not change under the user when they hit upload.
 //
 // It reads the SAME two content modules the movement detail page reads (lib/movementDetail.ts,
 // lib/movementMistakes.ts) rather than lifting that page's cards: those are built for a full-width
