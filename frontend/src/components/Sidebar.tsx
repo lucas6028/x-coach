@@ -176,8 +176,6 @@ export default function Sidebar({
           >
             <Cell icon={Barbell} text={t("nav.movements")} active={onMovements} />
           </Link>
-          {/* The /graph knowledge-graph page is hidden from the nav on purpose; the route still
-              works by direct URL. */}
           {/* Plans sits between the movement library and the history: the library is where you
               pick what to train, a plan is when you train it, and the history is what came out. */}
           <Link
