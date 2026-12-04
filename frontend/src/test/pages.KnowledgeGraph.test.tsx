@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "./renderWithProviders";
 import { api, type FullGraphResponse } from "../api";
 
 import KnowledgeGraph from "../pages/KnowledgeGraph";
+import { createSimulation, fitView } from "../lib/kgNetwork";
 
 // A small, hand-built fixture: 6 nodes across 3 movements (Squat, Overhead Press, shared) and 4
 // labels (Fault, Cause, Cue, Action), 5 edges across 4 relations — including one edge whose BOTH
@@ -50,115 +51,155 @@ beforeEach(() => {
 });
 afterEach(() => vi.clearAllMocks());
 
+
+// Where a node is drawn before any simulation step: the component seeds the layout
+// deterministically and auto-fits it to the canvas (800×600 fallback in jsdom, where the
+// container has no size and requestAnimationFrame never fires — see setup.ts).
+function screenPos(id: string, nodes = NODES, edges = EDGES) {
+  const sim = createSimulation(nodes, edges);
+  const v = fitView(sim.nodes, 800, 600);
+  const n = sim.nodes[sim.index.get(id)!];
+  return { clientX: n.x * v.k + v.x, clientY: n.y * v.k + v.y, pointerId: 1 };
+}
+
+async function renderReady() {
+  const utils = renderWithProviders(<KnowledgeGraph />);
+  await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
+  return utils;
+}
+
+const canvas = () => screen.getByRole("img", { name: /Knowledge graph network/ });
+const details = () => within(screen.getByRole("complementary", { name: "Node details" }));
+const noDetails = () =>
+  expect(screen.queryByRole("complementary", { name: "Node details" })).not.toBeInTheDocument();
+
 describe("KnowledgeGraph page", () => {
-  it("renders the counts strip once loaded", async () => {
-    renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
+  it("draws the whole graph as one network with counts and a legend — no tables or chip filters", async () => {
+    await renderReady();
     expect(screen.getByText("5 / 5 edges")).toBeInTheDocument();
+    expect(canvas()).toHaveAccessibleName("Knowledge graph network with 6 nodes and 5 edges");
+    expect(screen.getByText("Legend")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Fault \(/ })).not.toBeInTheDocument();
   });
 
-  it("lists every node on the Nodes tab", async () => {
-    renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
-    const table = screen.getByRole("table");
-    // getAllByText (not getByText): a shared node's id and name are the same string, so it can
-    // legitimately appear in both the id and name columns of its own row.
-    for (const n of NODES) expect(within(table).getAllByText(n.node_id).length).toBeGreaterThan(0);
-  });
-
-  it("lists every edge on the Edges tab", async () => {
-    renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
-    await userEvent.click(screen.getByRole("tab", { name: "Edges" }));
-    // Scoped to the table: the relation filter chips above it show the same relation strings
-    // (as their own direct text, alongside a count), which a page-wide text query would also hit.
-    const table = within(screen.getByRole("table"));
-    expect(table.getAllByText("CAUSED_BY")).toHaveLength(2);
-    expect(table.getByText("CORRECTED_BY")).toBeInTheDocument();
-    expect(table.getByText("HAS_FAULT")).toBeInTheDocument();
-    expect(table.getByText("AFFECTS_QUALITY")).toBeInTheDocument();
-    expect(screen.getAllByRole("row")).toHaveLength(1 + EDGES.length);
-  });
-
-  it("filters both tables by movement", async () => {
-    renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
-
+  it("scopes the network by movement (tagged nodes + shared nodes one hop away)", async () => {
+    await renderReady();
     await userEvent.selectOptions(screen.getByLabelText(/Movement/), "Squat");
     // The two Squat-tagged nodes PLUS the shared Cause/Cue nodes one hop away from them
     // (same scope rule as the backend's movement filter); the Overhead Press side is excluded
     // even though it also touches "Weak Glutes".
     expect(screen.getByText("4 / 6 nodes")).toBeInTheDocument();
     expect(screen.getByText("3 / 5 edges")).toBeInTheDocument();
-    let table = within(screen.getByRole("table"));
-    expect(table.getByText("Squat:Knee Valgus")).toBeInTheDocument();
-    expect(table.getAllByText("Weak Glutes").length).toBeGreaterThan(0); // id + name columns
-    expect(table.queryByText("OverheadPress:Knee Valgus")).not.toBeInTheDocument();
-    expect(table.queryByText("Overhead Press")).not.toBeInTheDocument();
+    expect(canvas()).toHaveAccessibleName("Knowledge graph network with 4 nodes and 3 edges");
 
-    await userEvent.click(screen.getByRole("tab", { name: "Edges" }));
-    // Three edges have both endpoints in scope; the Overhead Press -> Weak Glutes edge does not.
-    expect(screen.getAllByRole("row")).toHaveLength(4);
-    table = within(screen.getByRole("table"));
-    expect(table.getByText("AFFECTS_QUALITY")).toBeInTheDocument();
-    expect(table.getByText("CORRECTED_BY")).toBeInTheDocument();
-    expect(table.queryByText("HAS_FAULT")).not.toBeInTheDocument();
+    // "shared" is a plain tag match.
+    await userEvent.selectOptions(screen.getByLabelText(/Movement/), "shared");
+    expect(screen.getByText("2 / 6 nodes")).toBeInTheDocument();
+    expect(screen.getByText("0 / 5 edges")).toBeInTheDocument();
   });
 
-  it("toggles a label chip to narrow the Nodes tab", async () => {
-    renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
-
-    await userEvent.click(screen.getByRole("button", { name: /^Fault \(3\)$/ }));
-    expect(screen.getByText("3 / 6 nodes")).toBeInTheDocument();
-    expect(screen.getByText("Squat:Knee Valgus")).toBeInTheDocument();
-    expect(screen.queryByText("Weak Glutes")).not.toBeInTheDocument();
-
-    // Clicking again clears the filter.
-    await userEvent.click(screen.getByRole("button", { name: /^Fault \(3\)$/ }));
+  it("search highlights without filtering, counts matches, and Enter jumps to the first", async () => {
+    await renderReady();
+    await userEvent.type(screen.getByRole("searchbox"), "valgus");
     expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument();
+    expect(screen.getByText(/^2 matches/)).toBeInTheDocument();
+    noDetails();
+
+    await userEvent.type(screen.getByRole("searchbox"), "{Enter}");
+    expect(details().getByText("Squat:Knee Valgus")).toBeInTheDocument();
   });
 
-  it("narrows both tables with the search box", async () => {
+  it("Enter with an empty or matchless search does nothing", async () => {
+    await renderReady();
+    await userEvent.type(screen.getByRole("searchbox"), "{Enter}");
+    await userEvent.type(screen.getByRole("searchbox"), "zzz{Enter}");
+    expect(screen.getByText(/^0 matches/)).toBeInTheDocument();
+    noDetails();
+  });
+
+  it("clicking a node on the canvas opens its details; neighbours are navigable; close and empty-space clear", async () => {
+    await renderReady();
+    const pos = screenPos("Squat:Knee Valgus");
+    fireEvent.pointerDown(canvas(), pos);
+    fireEvent.pointerUp(canvas(), pos);
+    expect(details().getByRole("heading", { name: "Knee Valgus" })).toBeInTheDocument();
+    expect(details().getByText("· 3 connections")).toBeInTheDocument();
+    expect(details().getByText("CAUSED_BY →")).toBeInTheDocument();
+
+    await userEvent.click(details().getByRole("button", { name: /Weak Glutes/ }));
+    expect(details().getByRole("heading", { name: "Weak Glutes" })).toBeInTheDocument();
+    // Incoming edges from both movements' Knee Valgus faults.
+    expect(details().getAllByText("← CAUSED_BY")).toHaveLength(2);
+
+    await userEvent.click(details().getByRole("button", { name: "Close details" }));
+    noDetails();
+
+    // Picking a neighbour re-centred the view; re-fit so `pos` is where the node is drawn again.
+    // Then select once more and click empty space to clear.
+    await userEvent.click(screen.getByRole("button", { name: "Fit the whole graph" }));
+    fireEvent.pointerDown(canvas(), pos);
+    fireEvent.pointerUp(canvas(), pos);
+    expect(screen.getByRole("complementary", { name: "Node details" })).toBeInTheDocument();
+    const empty = { clientX: 2, clientY: 2, pointerId: 1 };
+    fireEvent.pointerDown(canvas(), empty);
+    fireEvent.pointerUp(canvas(), empty);
+    noDetails();
+  });
+
+  it("a node with no edges says so; a movement change that drops the selection closes details", async () => {
+    vi.spyOn(api, "fullGraph").mockResolvedValue(
+      makeFixture([...NODES, { node_id: "Lonely", name: "Lonely", label: "Cue", movement: "shared" }], EDGES)
+    );
     renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("7 / 7 nodes")).toBeInTheDocument());
+    await userEvent.type(screen.getByRole("searchbox"), "lonely{Enter}");
+    expect(details().getByText("No connections under the current filters.")).toBeInTheDocument();
 
-    await userEvent.type(screen.getByRole("searchbox"), "shallow");
-    expect(screen.getByText("1 / 6 nodes")).toBeInTheDocument();
-    expect(screen.getByText("Squat:Shallow Depth")).toBeInTheDocument();
-    expect(screen.queryByText("Squat:Knee Valgus")).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText(/Movement/), "Squat");
+    noDetails();
   });
 
-  it("clicking a node row focuses the search on that node's id", async () => {
-    renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
-    // "Weak Glutes" is a shared node, so its id and name columns show the same text — click
-    // whichever cell matches first, the row's onClick handles either.
-    await userEvent.click(screen.getAllByText("Weak Glutes")[0]);
-    expect(screen.getByRole("searchbox")).toHaveValue("Weak Glutes");
+  it("hovering a node shows a tooltip; leaving the canvas hides it", async () => {
+    await renderReady();
+    fireEvent.pointerMove(canvas(), screenPos("Drive Knees Out"));
+    expect(screen.getByText("Drive Knees Out")).toBeInTheDocument();
+    expect(screen.getByText("Cue · 1 connections")).toBeInTheDocument();
+    fireEvent.pointerMove(canvas(), screenPos("Drive Knees Out")); // same node: no flicker
+    fireEvent.pointerLeave(canvas());
+    expect(screen.queryByText("Drive Knees Out")).not.toBeInTheDocument();
   });
 
-  it("draws one circle per filtered node and one line per filtered edge on the Graph tab", async () => {
-    const { container } = renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("6 / 6 nodes")).toBeInTheDocument());
-    await userEvent.click(screen.getByRole("tab", { name: "Graph" }));
-    expect(container.querySelectorAll("svg circle")).toHaveLength(6);
-    expect(container.querySelectorAll("svg line")).toHaveLength(5);
-  });
+  it("dragging pans or moves a node instead of selecting; zoom controls and wheel redraw", async () => {
+    await renderReady();
+    const ctx = HTMLCanvasElement.prototype.getContext("2d") as unknown as {
+      setTransform: ReturnType<typeof vi.fn>;
+    };
+    const draws = () => ctx.setTransform.mock.calls.length;
 
-  it("shows a too-many-nodes message instead of drawing past 300", async () => {
-    const bigNodes = Array.from({ length: 301 }, (_, i) => ({
-      node_id: `Squat:Node ${i}`,
-      name: `Node ${i}`,
-      label: "Fault",
-      movement: "Squat",
-    }));
-    vi.spyOn(api, "fullGraph").mockResolvedValue(makeFixture(bigNodes, []));
-    const { container } = renderWithProviders(<KnowledgeGraph />);
-    await waitFor(() => expect(screen.getByText("301 / 301 nodes")).toBeInTheDocument());
-    await userEvent.click(screen.getByRole("tab", { name: "Graph" }));
-    expect(screen.getByText(/Narrow the filters/)).toBeInTheDocument();
-    expect(container.querySelectorAll("svg circle")).toHaveLength(0);
+    // Drag a node: it moves, no selection.
+    const pos = screenPos("Weak Glutes");
+    fireEvent.pointerDown(canvas(), pos);
+    fireEvent.pointerMove(canvas(), { ...pos, clientX: pos.clientX + 40 });
+    fireEvent.pointerUp(canvas(), { ...pos, clientX: pos.clientX + 40 });
+    noDetails();
+
+    // Pan the background.
+    let before = draws();
+    fireEvent.pointerDown(canvas(), { clientX: 2, clientY: 2, pointerId: 2 });
+    fireEvent.pointerMove(canvas(), { clientX: 60, clientY: 30, pointerId: 2 });
+    fireEvent.pointerMove(canvas(), { clientX: 61, clientY: 30, pointerId: 3 }); // other pointer: hover path
+    fireEvent.pointerCancel(canvas(), { clientX: 60, clientY: 30, pointerId: 2 });
+    expect(draws()).toBeGreaterThan(before);
+    noDetails();
+
+    before = draws();
+    await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    await userEvent.click(screen.getByRole("button", { name: "Fit the whole graph" }));
+    fireEvent.wheel(canvas(), { deltaY: -120, clientX: 100, clientY: 100 });
+    expect(draws()).toBeGreaterThanOrEqual(before + 4);
   });
 
   it("shows an error state with a working retry", async () => {
