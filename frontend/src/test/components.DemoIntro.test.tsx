@@ -140,21 +140,20 @@ describe("DemoIntro", () => {
     expect(screen.queryByText(/Drop a squat video/i)).not.toBeInTheDocument();
   });
 
-  // The right column stops promising "what comes back" once the analysis is actually running and
-  // shows the movement's own steps + common mistakes instead (WhileYouWait). Pinned here because
-  // the swap is what gives the ~20s wait something to read.
-  it("swaps the 'what comes back' card for the movement guide while loading", () => {
+  // The right column is the movement guide both before and during an analysis — the old generic
+  // "what comes back" promise is gone.
+  it.each([false, true])("shows the movement guide on the right (loading=%s)", (loading) => {
     renderWithProviders(
-      <DemoIntro onBlob={vi.fn()} onError={vi.fn()} loading={true} statusMsg="Extracting pose…" error="" {...movementProps} />
+      <DemoIntro onBlob={vi.fn()} onError={vi.fn()} loading={loading} statusMsg="Extracting pose…" error="" {...movementProps} />
     );
-    expect(screen.getByText("While you wait")).toBeInTheDocument();
+    expect(screen.getByText("Movement guide")).toBeInTheDocument();
     expect(screen.getByText(/Stand with feet shoulder-width apart/i)).toBeInTheDocument();
     expect(screen.queryByText("What comes back")).not.toBeInTheDocument();
   });
 
-  // The catalog-still-loading branch shows the same loader, but the movement is NOT confirmed yet —
+  // The catalog-still-loading branch shows the loader, but the movement is NOT confirmed yet —
   // naming its steps there could describe a movement the backend will reject.
-  it("keeps the default panel while the movement catalog is still loading", () => {
+  it("shows no guide while the movement catalog is still loading", () => {
     renderWithProviders(
       <DemoIntro
         onBlob={vi.fn()}
@@ -166,8 +165,7 @@ describe("DemoIntro", () => {
         movementsLoaded={false}
       />
     );
-    expect(screen.getByText("What comes back")).toBeInTheDocument();
-    expect(screen.queryByText("While you wait")).not.toBeInTheDocument();
+    expect(screen.queryByText("Movement guide")).not.toBeInTheDocument();
   });
 
   it("shows the error panel when error is non-empty", () => {
@@ -183,15 +181,6 @@ describe("DemoIntro", () => {
       <DemoIntro onBlob={vi.fn()} onError={vi.fn()} loading={false} statusMsg="" error="" {...movementProps} />
     );
     expect(screen.queryByText("That clip did not go through")).not.toBeInTheDocument();
-  });
-
-  it("renders the three 'what comes back' step cards", () => {
-    renderWithProviders(
-      <DemoIntro onBlob={vi.fn()} onError={vi.fn()} loading={false} statusMsg="" error="" {...movementProps} />
-    );
-    expect(screen.getByText("Skeleton and faults")).toBeInTheDocument();
-    expect(screen.getByText("Grounded feedback")).toBeInTheDocument();
-    expect(screen.getByText("Knowledge graph")).toBeInTheDocument();
   });
 
   // The selector moved to the studio's page header (see the note on `movementProps`); this pins

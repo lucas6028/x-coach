@@ -1,8 +1,8 @@
 import { Gauge, Lightning, Play } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
-import MenuCard from "./MenuCard";
+import MenuCard, { type MenuOption } from "./MenuCard";
 import { movementLabel, useI18n } from "../lib/i18n";
-import type { AnalyzableMovement } from "../lib/movements";
+import { MOVEMENT_GROUPS, type AnalyzableMovement } from "../lib/movements";
 import type { PoseTier } from "../lib/poseTier";
 
 // Model tiers keep MediaPipe's own names in every language — they are product nouns, not copy.
@@ -36,8 +36,19 @@ export default function StudioTitleBar({
 
   // Keep a URL-supplied movement the catalog does not know visible rather than silently snapping
   // the control to something the user did not choose.
-  const options = movements.map((m) => ({ value: m.name, label: movementLabel(t, m.name) }));
-  if (!movements.some((m) => m.name === movement)) options.push({ value: movement, label });
+  // Grouped by body region (same order as the Movements page); anything the catalog serves that the
+  // grouping does not know trails at the end with no heading.
+  const available = new Set(movements.map((m) => m.name));
+  const grouped = new Set<string>(MOVEMENT_GROUPS.flatMap((g) => [...g.items]));
+  const options: MenuOption[] = MOVEMENT_GROUPS.flatMap((g) =>
+    g.items
+      .filter((name) => available.has(name))
+      .map((name) => ({ value: name, label: movementLabel(t, name), group: t(g.key) }))
+  );
+  for (const m of movements) {
+    if (!grouped.has(m.name)) options.push({ value: m.name, label: movementLabel(t, m.name) });
+  }
+  if (!available.has(movement)) options.push({ value: movement, label });
 
   return (
     // `xc-rise` is the theme's page-header entrance (index.css); it collapses under reduced motion.
