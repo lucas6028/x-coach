@@ -88,15 +88,25 @@ describe("StudioMobile — headline", () => {
     expect(screen.queryByText("Reps")).not.toBeInTheDocument();
   });
 
-  it("shows the rep count when the detector produced one", () => {
+  it("shows the clip's rep total, not one fault's rep_count", () => {
+    const segment = (index: number, partial = false) => ({
+      index, start_frame: index * 30, end_frame: index * 30 + 29,
+      start_time: index, end_time: index + 0.97, analyzed: true, partial,
+    });
     const withReps = {
       ...mockAnalysis,
-      detections: [{ ...mockAnalysis.detections[0], rep_count: 5 }],
+      // One fault seen in 1 rep: the old tile read "1" here.
+      detections: [{ ...mockAnalysis.detections[0], rep_count: 1 }],
+      // 6 reps found, the caption's own number: the tile must say the same.
+      reps: {
+        detected: 6, analyzed: [2, 4, 6], max_reps: 3, fallback: null,
+        segments: [segment(1, true), ...[2, 3, 4, 5, 6].map((i) => segment(i))],
+      },
     };
     renderStudio(withReps);
     // Once in the headline row, once in the stage's floating metrics card.
     expect(screen.getAllByText("Reps")).toHaveLength(2);
-    expect(screen.getAllByText("5")).toHaveLength(2);
+    expect(screen.getAllByText("6")).toHaveLength(2);
   });
 });
 

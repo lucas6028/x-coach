@@ -8,7 +8,8 @@ file pins landmarks->signal, which is the other half and the one nothing else co
 Every value comes from the movement's REAL detector -- `compute_raw`, read at `rep_signal` -- not
 from a restated formula, so the fixture pins the TS port to whatever the backend actually segments
 on. The detector's rep knobs are recorded too: the browser passes none, so a movement whose knobs
-leave the defaults must not be ported until the TS side learns to pass them.
+leave the defaults are segmented with those knobs on the TS side too (REP_SPECS), and the TS golden
+test asserts the recorded knobs equal the ones it passes.
 
 Regenerate only when the Python formula deliberately changes, or a movement is ported:
     .venv\\Scripts\\python.exe scripts/pose/capture_rep_signal_golden.py <pose.json>
@@ -34,7 +35,11 @@ STRIDE = 3
 MAX_FRAMES = 60
 # The movements frontend/src/lib/repSignal.ts ports (its TS_REP_SIGNALS keys), by registry name.
 # The TS golden test fails on a ported movement this list does not cover.
-PORTED_MOVEMENTS = ("Squat", "Push-up", "Lunge", "Row", "Bicep Curl", "Sit-up")
+PORTED_MOVEMENTS = (
+    "Squat", "Push-up", "Lunge", "Row", "Bicep Curl", "Sit-up",
+    "Overhead Press", "Deadlift", "Band Pull Apart", "Arm Abduction", "Arm VW", "Shoulder Bridge",
+    "Leg Abduction", "Torso Twist", "Jumping Jacks", "High Knee",
+)
 
 
 def load_frames(payload: dict) -> tuple[str | None, float, list[dict]]:

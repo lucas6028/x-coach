@@ -220,11 +220,14 @@ describe("planReps", () => {
     expect(spans).toEqual([{ start: 0, end: LAST }]);
   });
 
-  it("falls back for a movement with no browser-side signal", () => {
-    const { plan, spans } = planReps(coarseRepSignal(5, 30), 3, LAST, "Deadlift");
-    expect(plan.fallback).toBe("segmentation_disabled");
-    expect(spans).toEqual([{ start: 0, end: LAST }]);
-  });
+  it.each(["Deadlift", "Jumping Jacks", "Unknown Movement", "toString"])(
+    "extracts %s whole: no spec, or a spec whose plan is off",
+    (movement) => {
+      const { plan, spans } = planReps(coarseRepSignal(5, 30), 3, LAST, movement);
+      expect(plan.fallback).toBe("segmentation_disabled");
+      expect(spans).toEqual([{ start: 0, end: LAST }]);
+    }
+  );
 
   it.each(["Push-up", "Lunge", "Row", "Bicep Curl", "Sit-up"])(
     "segments %s exactly as it segments Squat (same knobs, no per-movement path)",

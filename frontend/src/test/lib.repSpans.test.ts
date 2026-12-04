@@ -76,6 +76,18 @@ describe("valleyPosition", () => {
     const signal = [10, NaN, 3, NaN, 10];
     expect(valleyPosition(signal, { index: 1, start: 0, end: 4, partial: false })).toBe(2);
   });
+
+  it("anchors a max-polarity rep on its HIGHEST sample, and a rectified one on its largest |x|", () => {
+    const window = { index: 1, start: 0, end: 4, partial: false };
+    expect(valleyPosition([1, 3, 9, 3, 1], window, { polarity: "max" })).toBe(2);
+    expect(valleyPosition([0, 0.2, -0.9, 0.5, 0], window, { polarity: "max", rectify: true })).toBe(2);
+  });
+
+  it("anchors a flexed rep on its interior lockout, not on the valleys at its edges", () => {
+    // Deadlift: floor (low hip angle) -> lockout -> floor. The window runs valley to valley.
+    const window = { index: 1, start: 0, end: 4, partial: false };
+    expect(valleyPosition([60, 120, 175, 120, 61], window, { repStart: "flexed" })).toBe(2);
+  });
 });
 
 describe("spanForRep", () => {

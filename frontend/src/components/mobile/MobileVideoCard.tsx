@@ -8,6 +8,7 @@ import { useVideoPlayback } from "../../lib/useVideoPlayback";
 import type { VideoSource } from "../../lib/useVideoSrc";
 import SkeletonOverlay from "../SkeletonOverlay";
 import FaultChips from "./FaultChips";
+import { repTotal } from "../../lib/repTotal";
 
 interface Props {
   analysis: Analysis;
@@ -50,9 +51,9 @@ export default function MobileVideoCard({
   const dur = duration || analysis.metadata.total_frames / (analysis.metadata.fps || 30) || 1;
   const pct = (v: number) => `${Math.min(100, Math.max(0, (v / dur) * 100))}%`;
 
-  // Rep count comes from the per-rep detector when the analysis carries it. There is no "target"
-  // anywhere in this product, so the mock's "8 / 12 · Target 12" is a plain count here.
-  const reps = analysis.detections.find((d) => typeof d.rep_count === "number")?.rep_count;
+  // The clip's rep total (lib/repTotal). There is no "target" anywhere in this product, so the
+  // mock's "8 / 12 · Target 12" is a plain count here.
+  const reps = repTotal(analysis);
   const primary = analysis.detections.find((d) => keyEvidence(d));
 
   const scrub = (e: React.MouseEvent<HTMLDivElement>) => {
