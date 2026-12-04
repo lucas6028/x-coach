@@ -355,5 +355,26 @@ class SparsePayloadQualityTest(unittest.TestCase):
         self.assertGreater(quality["extracted_frames"], quality["valid_frames"])
 
 
+class RagRetrievalErrorHandlingTests(unittest.TestCase):
+    detection = {"fault_id": "f1", "fault_name": "knee valgus", "retrieval_mode": "rag"}
+
+    def test_rag_failure_returns_error_context_instead_of_raising(self):
+        with mock.patch(
+            "src.knowledge.rag_vector_db.query_vector_db",
+            side_effect=FileNotFoundError("no vector db"),
+        ):
+            with self.assertLogs(pose_rule_detector.logger, level="WARNING"):
+                out = pose_rule_detector.retrieve_contexts_for_detections([self.detection])
+        self.assertEqual(
+            out[0]["context"],
+            {"query": "knee valgus", "results": [], "error": "no vector db"},
+        )
+
+    def test_rag_success_has_no_error_key(self):
+        with mock.patch("src.knowledge.rag_vector_db.query_vector_db", return_value=[{"rank": 1}]):
+            out = pose_rule_detector.retrieve_contexts_for_detections([self.detection])
+        self.assertEqual(out[0]["context"], {"query": "knee valgus", "results": [{"rank": 1}]})
+
+
 if __name__ == "__main__":
     unittest.main()

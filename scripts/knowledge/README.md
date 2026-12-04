@@ -13,7 +13,15 @@ python scripts/knowledge/build_rag_vector_db.py build
 
 # Query the local vector database.
 python scripts/knowledge/query_rag.py query "knees inward correction"
+
+# Offline/legacy hashed bag-of-words embeddings instead of the dense model.
+python scripts/knowledge/build_rag_vector_db.py build --embedding-backend hash-384
 ```
+
+The default embedding backend is `multilingual-e5-small` (dense, via `fastembed`). The first
+build or query downloads the model (~470 MB) into `data/rag/models` (override with
+`RAG_MODEL_CACHE_DIR`). Queries use the backend recorded in the DB manifest, so old
+`hash-384` DBs keep working; changing `--embedding-backend` triggers a full rebuild.
 
 ## Knowledge Graph
 

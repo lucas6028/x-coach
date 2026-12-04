@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,94 @@ class HashEmbeddingBackend:
     def _hash_to_index(self, token: str) -> int:
         digest = hashlib.sha256(token.encode("utf-8")).digest()
         return int.from_bytes(digest[:8], "big") % self.dimensions
+
+
+E5_MODEL_NAME = "multilingual-e5-small"
+E5_HF_REPO = "intfloat/multilingual-e5-small"
+E5_DIMENSIONS = 384
+DEFAULT_EMBEDDING_BACKEND = E5_MODEL_NAME
+DEFAULT_MODEL_CACHE_DIR = PROJECT_ROOT / "data" / "rag" / "models"
+
+_E5_MODEL: Any = None
+
+
+def get_model_cache_dir() -> Path:
+    override = os.environ.get("RAG_MODEL_CACHE_DIR")
+    return Path(override) if override else DEFAULT_MODEL_CACHE_DIR
+
+
+def _load_e5_model() -> Any:
+    """Load the fastembed model once per process. fastembed is imported lazily here."""
+    global _E5_MODEL
+    if _E5_MODEL is None:
+        from fastembed import TextEmbedding
+
+        try:
+            from fastembed.common.model_description import ModelSource, PoolingType
+
+            TextEmbedding.add_custom_model(
+                model=E5_HF_REPO,
+                pooling=PoolingType.MEAN,
+                normalization=True,
+                sources=ModelSource(hf=E5_HF_REPO),
+                dim=E5_DIMENSIONS,
+                model_file="onnx/model.onnx",
+            )
+        except ValueError:
+            pass  # already registered in this process
+        cache_dir = get_model_cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        _E5_MODEL = TextEmbedding(E5_HF_REPO, cache_dir=str(cache_dir))
+    return _E5_MODEL
+
+
+class DenseE5EmbeddingBackend:
+    """multilingual-e5-small via fastembed (ONNX). Needs query:/passage: prefixes."""
+
+    name = E5_MODEL_NAME
+    dimensions = E5_DIMENSIONS
+
+    def _embed(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dimensions), dtype=np.float32)
+        vectors = list(_load_e5_model().embed(texts))
+        return np.asarray(vectors, dtype=np.float32).reshape(len(texts), -1)
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray:
+        return self._embed([f"passage: {text}" for text in texts])
+
+    def embed_query(self, text: str) -> np.ndarray:
+        return self._embed([f"query: {text}"])[0]
+
+
+_BACKEND_FACTORIES: dict[str, Any] = {E5_MODEL_NAME: DenseE5EmbeddingBackend}
+_BACKEND_CACHE: dict[str, Any] = {}
+
+
+def register_embedding_backend(name: str, factory: Any) -> None:
+    """Register (or replace) a backend factory; tests use this to inject fakes."""
+    _BACKEND_FACTORIES[name] = factory
+    _BACKEND_CACHE.pop(name, None)
+
+
+def unregister_embedding_backend(name: str) -> None:
+    _BACKEND_FACTORIES.pop(name, None)
+    _BACKEND_CACHE.pop(name, None)
+
+
+def get_embedding_backend(name: str) -> Any:
+    if name in _BACKEND_CACHE:
+        return _BACKEND_CACHE[name]
+    factory = _BACKEND_FACTORIES.get(name)
+    if factory is not None:
+        backend = factory()
+    else:
+        match = re.fullmatch(r"hash-(\d+)", name or "")
+        if not match or int(match.group(1)) < 1:
+            raise ValueError(f"Unknown embedding backend: {name!r}")
+        backend = HashEmbeddingBackend(dimensions=int(match.group(1)))
+    _BACKEND_CACHE[name] = backend
+    return backend
 
 
 def read_text_file(path: Path) -> str:
@@ -264,6 +353,14 @@ def identify_new_or_modified_files(
     return new_files
 
 
+def _manifest_backend_name(manifest: dict[str, Any]) -> str:
+    """Backend recorded in a manifest; pre-dense DBs have no name, only hash dimensions."""
+    name = manifest.get("embedding_backend")
+    if name:
+        return str(name)
+    return f"hash-{int(manifest.get('dimensions', 384))}"
+
+
 def build_vector_db(
     *,
     source_paths: list[Path] | None = None,
@@ -271,7 +368,9 @@ def build_vector_db(
     chunk_size: int = 900,
     chunk_overlap: int = 180,
     incremental: bool = True,
+    embedding_backend: str = DEFAULT_EMBEDDING_BACKEND,
 ) -> dict[str, Any]:
+    backend = get_embedding_backend(embedding_backend)
     source_paths = source_paths or get_default_sources()
     files = expand_sources(source_paths)
 
@@ -282,23 +381,53 @@ def build_vector_db(
 
     if incremental and (db_dir / "chunks.json").exists():
         try:
-            existing_chunks, existing_vectors, manifest = load_vector_db(db_dir)
-            existing_file_hashes = manifest.get("file_hashes", {})
+            loaded_chunks, loaded_vectors, manifest = load_vector_db(db_dir)
+            # A different backend means different vector spaces: rebuild everything.
+            if (
+                _manifest_backend_name(manifest) == backend.name
+                and len(loaded_chunks) == len(loaded_vectors)
+            ):
+                existing_chunks, existing_vectors = loaded_chunks, loaded_vectors
+                existing_file_hashes = manifest.get("file_hashes", {})
         except (FileNotFoundError, json.JSONDecodeError, ValueError):
             pass
 
-    # Identify files that are new or modified
+    # Identify files that are new or modified, and sources that disappeared
     files_to_process = identify_new_or_modified_files(files, existing_file_hashes)
+    current_sources = {str(path.relative_to(PROJECT_ROOT)) for path in files}
+    # Only files gone from disk count as deleted: a build with a narrower --source list must not
+    # drop the chunks of sources it simply was not asked about.
+    deleted_sources = {
+        key
+        for key in set(existing_file_hashes) - current_sources
+        if not (PROJECT_ROOT / key).exists()
+    }
+    modified_sources = {
+        str(path.relative_to(PROJECT_ROOT))
+        for path in files_to_process
+        if str(path.relative_to(PROJECT_ROOT)) in existing_file_hashes
+    }
+    stale_sources = deleted_sources | modified_sources
 
-    if not files_to_process:
-        # No new files, return existing stats
+    if not files_to_process and not deleted_sources:
+        # Nothing new, changed or removed: return existing stats
         return {
             "db_dir": str(db_dir),
             "source_count": len(files),
             "chunk_count": len(existing_chunks),
-            "embedding_backend": "hash-384",
+            "embedding_backend": backend.name,
             "status": "up_to_date",
         }
+
+    # Drop chunks (and their vector rows) of modified/deleted files
+    if stale_sources and existing_vectors is not None:
+        keep = [
+            idx
+            for idx, chunk in enumerate(existing_chunks)
+            if chunk.metadata.get("source") not in stale_sources
+        ]
+        existing_chunks = [existing_chunks[idx] for idx in keep]
+        existing_vectors = existing_vectors[keep]
 
     # Process only new/modified files
     new_documents: list[tuple[str, dict[str, Any]]] = []
@@ -312,10 +441,9 @@ def build_vector_db(
     )
 
     # Embed new chunks
-    backend = HashEmbeddingBackend()
     new_vectors = backend.embed_documents([chunk.text for chunk in new_chunks])
 
-    # Merge with existing chunks and vectors
+    # Merge with surviving chunks and vectors
     all_chunks = existing_chunks + new_chunks
     if existing_vectors is not None:
         all_vectors = np.vstack([existing_vectors, new_vectors])
@@ -323,7 +451,9 @@ def build_vector_db(
         all_vectors = new_vectors
 
     # Update file hashes
-    updated_file_hashes = dict(existing_file_hashes)
+    updated_file_hashes = {
+        key: value for key, value in existing_file_hashes.items() if key not in deleted_sources
+    }
     for path in files_to_process:
         relative_path = str(path.relative_to(PROJECT_ROOT))
         updated_file_hashes[relative_path] = get_file_hash(path)
@@ -351,6 +481,7 @@ def build_vector_db(
         "source_count": len(files),
         "chunk_count": len(all_chunks),
         "new_chunks_added": len(new_chunks),
+        "removed_sources": len(stale_sources),
         "embedding_backend": backend.name,
         "status": "updated",
     }
@@ -371,7 +502,12 @@ def query_vector_db(
     top_k: int = 5,
 ) -> list[dict[str, Any]]:
     chunks, vectors, manifest = load_vector_db(db_dir)
-    backend = HashEmbeddingBackend(dimensions=int(manifest["dimensions"]))
+    backend = get_embedding_backend(_manifest_backend_name(manifest))
+    if vectors.ndim != 2 or vectors.shape[1] != backend.dimensions:
+        raise ValueError(
+            f"Stored vectors have width {vectors.shape[-1] if vectors.ndim else 0}, but "
+            f"backend {backend.name!r} produces {backend.dimensions}; rebuild the vector DB."
+        )
     query_vector = backend.embed_query(query)
 
     scores = vectors @ query_vector
@@ -409,6 +545,11 @@ def parse_args() -> argparse.Namespace:
         help="Override default source paths. Can be passed multiple times.",
     )
     build_parser.add_argument(
+        "--embedding-backend",
+        default=DEFAULT_EMBEDDING_BACKEND,
+        help="Embedding backend: multilingual-e5-small (default) or hash-<dims> (offline).",
+    )
+    build_parser.add_argument(
         "--full-rebuild",
         action="store_true",
         help="Force a full rebuild instead of incremental update.",
@@ -432,6 +573,7 @@ def main() -> None:
             chunk_size=args.chunk_size,
             chunk_overlap=args.chunk_overlap,
             incremental=not args.full_rebuild,
+            embedding_backend=args.embedding_backend,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return

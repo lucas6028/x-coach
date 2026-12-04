@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -18,15 +22,20 @@ from src.knowledge.rag_vector_db import (
     PROJECT_ROOT,
     ChunkRecord,
     HashEmbeddingBackend,
+    build_vector_db,
     chunk_documents,
     expand_sources,
+    get_embedding_backend,
     get_file_hash,
     identify_new_or_modified_files,
     load_existing_db_state,
     load_vector_db,
     query_vector_db,
+    register_embedding_backend,
+    unregister_embedding_backend,
     write_json,
 )
+from src.knowledge import rag_vector_db
 
 
 class HashEmbeddingBackendTests(unittest.TestCase):
@@ -256,6 +265,236 @@ class QueryVectorDbTests(unittest.TestCase):
     def test_zero_embedding_query_returns_no_results(self):
         # Empty query -> zero embedding -> every score is ~0 and filtered out.
         self.assertEqual(query_vector_db("", db_dir=self.db_dir, top_k=5), [])
+
+
+class FakeBackend(HashEmbeddingBackend):
+    """Hash embeddings under a different name, so tests can tell backends apart offline."""
+
+    def __init__(self) -> None:
+        super().__init__(dimensions=384)
+        self.name = "fake-dense"
+
+
+class BackendRegistryTests(unittest.TestCase):
+    def test_hash_names_resolve_and_are_cached(self):
+        backend = get_embedding_backend("hash-16")
+        self.assertEqual(backend.dimensions, 16)
+        self.assertIs(get_embedding_backend("hash-16"), backend)
+
+    def test_unknown_backend_raises(self):
+        for name in ("nope", "hash-", "hash-abc", "hash-0", ""):
+            with self.assertRaises(ValueError):
+                get_embedding_backend(name)
+
+    def test_default_backend_is_dense_e5(self):
+        self.assertEqual(rag_vector_db.DEFAULT_EMBEDDING_BACKEND, "multilingual-e5-small")
+
+    def test_import_does_not_import_fastembed(self):
+        code = "import sys; import src.knowledge.rag_vector_db; print('fastembed' in sys.modules)"
+        out = subprocess.run(
+            [sys.executable, "-c", code], cwd=PROJECT_ROOT, capture_output=True, text=True
+        )
+        self.assertEqual(out.stdout.strip(), "False", out.stderr)
+
+
+class DenseBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.calls: list[list[str]] = []
+        self.init_count = 0
+        outer = self
+
+        class FakeTextEmbedding:
+            @classmethod
+            def add_custom_model(cls, **kwargs):
+                pass
+
+            def __init__(self, name, cache_dir=None):
+                outer.init_count += 1
+                outer.seen_cache_dir = cache_dir
+
+            def embed(self, texts):
+                outer.calls.append(list(texts))
+                for _ in texts:
+                    yield np.full(384, 1 / np.sqrt(384), dtype=np.float32)
+
+        fastembed = types.ModuleType("fastembed")
+        fastembed.TextEmbedding = FakeTextEmbedding
+        common = types.ModuleType("fastembed.common")
+        desc = types.ModuleType("fastembed.common.model_description")
+        desc.PoolingType = types.SimpleNamespace(MEAN="mean")
+        desc.ModelSource = lambda **kw: kw
+        patcher = mock.patch.dict(
+            sys.modules,
+            {
+                "fastembed": fastembed,
+                "fastembed.common": common,
+                "fastembed.common.model_description": desc,
+            },
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        cache_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache_dir, ignore_errors=True)
+        env = mock.patch.dict("os.environ", {"RAG_MODEL_CACHE_DIR": cache_dir})
+        env.start()
+        self.addCleanup(env.stop)
+        self.cache_dir = cache_dir
+        model = mock.patch.object(rag_vector_db, "_E5_MODEL", None)
+        model.start()
+        self.addCleanup(model.stop)
+
+    def test_prefixes_shape_and_single_model_load(self):
+        backend = rag_vector_db.DenseE5EmbeddingBackend()
+        docs = backend.embed_documents(["alpha", "beta"])
+        query = backend.embed_query("gamma")
+        self.assertEqual(docs.shape, (2, 384))
+        self.assertEqual(docs.dtype, np.float32)
+        self.assertEqual(query.shape, (384,))
+        self.assertEqual(self.calls, [["passage: alpha", "passage: beta"], ["query: gamma"]])
+        self.assertEqual(self.init_count, 1)
+        self.assertEqual(self.seen_cache_dir, self.cache_dir)
+
+    def test_empty_documents_do_not_load_model(self):
+        matrix = rag_vector_db.DenseE5EmbeddingBackend().embed_documents([])
+        self.assertEqual(matrix.shape, (0, 384))
+        self.assertEqual(self.init_count, 0)
+
+
+class IncrementalBuildTests(unittest.TestCase):
+    def setUp(self):
+        # Sources must live under PROJECT_ROOT (relative_to); the DB goes in a temp dir.
+        self.src = Path(tempfile.mkdtemp(dir=PROJECT_ROOT))
+        self.db_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.src, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.db_dir, ignore_errors=True)
+        register_embedding_backend("fake-dense", FakeBackend)
+        self.addCleanup(unregister_embedding_backend, "fake-dense")
+
+    def _write(self, name: str, text: str) -> Path:
+        path = self.src / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _build(self, backend: str = "fake-dense", **kw):
+        return build_vector_db(
+            source_paths=[self.src], db_dir=self.db_dir, embedding_backend=backend, **kw
+        )
+
+    def _sources(self) -> list[str]:
+        chunks, vectors, _ = load_vector_db(self.db_dir)
+        self.assertEqual(len(chunks), len(vectors))
+        return [c.metadata["source"] for c in chunks]
+
+    def _rel(self, path: Path) -> str:
+        return str(path.relative_to(PROJECT_ROOT))
+
+    def test_modified_file_replaces_its_chunks(self):
+        a = self._write("a.txt", "squat depth knee angle")
+        b = self._write("b.txt", "banana fruit yellow")
+        self._build()
+        a.write_text("deadlift hip hinge bar path", encoding="utf-8")
+        result = self._build()
+        self.assertEqual(result["status"], "updated")
+        chunks, _, manifest = load_vector_db(self.db_dir)
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(self._sources().count(self._rel(a)), 1)
+        self.assertTrue(any("deadlift" in c.text for c in chunks))
+        self.assertFalse(any("squat depth" in c.text for c in chunks))
+        self.assertEqual(manifest["file_hashes"][self._rel(a)], get_file_hash(a))
+        self.assertIn(self._rel(b), manifest["file_hashes"])
+
+    def test_deleted_file_is_removed_even_without_new_chunks(self):
+        a = self._write("a.txt", "squat depth knee angle")
+        b = self._write("b.txt", "banana fruit yellow")
+        self._build()
+        b.unlink()
+        result = self._build()
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(self._sources(), [self._rel(a)])
+        _, _, manifest = load_vector_db(self.db_dir)
+        self.assertNotIn(self._rel(b), manifest["file_hashes"])
+        self.assertEqual(self._build()["status"], "up_to_date")
+
+    def test_narrower_source_list_keeps_other_sources(self):
+        a = self._write("a.txt", "squat depth knee angle")
+        b = self._write("b.txt", "banana fruit yellow")
+        self._build()
+        c = self._write("c.txt", "deadlift hip hinge bar path")
+        result = build_vector_db(
+            source_paths=[c], db_dir=self.db_dir, embedding_backend="fake-dense"
+        )
+        self.assertEqual(result["removed_sources"], 0)
+        self.assertEqual(
+            sorted(self._sources()), sorted(self._rel(p) for p in (a, b, c))
+        )
+        _, _, manifest = load_vector_db(self.db_dir)
+        self.assertIn(self._rel(a), manifest["file_hashes"])
+        self.assertIn(self._rel(b), manifest["file_hashes"])
+
+    def test_up_to_date_reports_actual_backend(self):
+        self._write("a.txt", "squat depth")
+        self._build()
+        self.assertEqual(self._build()["embedding_backend"], "fake-dense")
+
+    def test_backend_change_forces_full_rebuild(self):
+        a = self._write("a.txt", "squat depth knee angle")
+        self._build("hash-384")
+        result = self._build("fake-dense")
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(result["new_chunks_added"], 1)
+        _, _, manifest = load_vector_db(self.db_dir)
+        self.assertEqual(manifest["embedding_backend"], "fake-dense")
+        self.assertEqual(self._sources(), [self._rel(a)])
+
+
+class QueryBackendSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.db_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.db_dir, ignore_errors=True)
+        self.texts = ["squat depth knee angle below parallel", "banana fruit yellow tropical"]
+
+    def _make_db(self, vectors: np.ndarray, manifest: dict) -> None:
+        chunks = [ChunkRecord(f"c{i}", t, {"source": "s"}) for i, t in enumerate(self.texts)]
+        np.save(self.db_dir / "embeddings.npy", vectors)
+        write_json(self.db_dir / "chunks.json", [c.to_json() for c in chunks])
+        write_json(self.db_dir / "manifest.json", manifest)
+
+    def test_old_hash_manifest_queries_with_hash_backend(self):
+        vectors = HashEmbeddingBackend().embed_documents(self.texts)
+        self._make_db(vectors, {"dimensions": 384, "embedding_backend": "hash-384"})
+        with mock.patch.object(rag_vector_db, "_load_e5_model", side_effect=AssertionError):
+            results = query_vector_db("squat depth knee", db_dir=self.db_dir)
+        self.assertEqual(results[0]["chunk_id"], "c0")
+
+    def test_manifest_without_backend_falls_back_to_hash(self):
+        vectors = HashEmbeddingBackend(dimensions=64).embed_documents(self.texts)
+        self._make_db(vectors, {"dimensions": 64})
+        results = query_vector_db("squat depth knee", db_dir=self.db_dir)
+        self.assertEqual(results[0]["chunk_id"], "c0")
+
+    def test_unknown_backend_in_manifest_raises(self):
+        self._make_db(np.zeros((2, 384), dtype=np.float32), {"embedding_backend": "mystery"})
+        with self.assertRaises(ValueError):
+            query_vector_db("x", db_dir=self.db_dir)
+
+    def test_vector_width_mismatch_raises(self):
+        vectors = HashEmbeddingBackend(dimensions=64).embed_documents(self.texts)
+        self._make_db(vectors, {"dimensions": 384, "embedding_backend": "hash-384"})
+        with self.assertRaises(ValueError):
+            query_vector_db("squat", db_dir=self.db_dir)
+
+    def test_dense_manifest_selects_dense_backend_not_hash(self):
+        class Marker(HashEmbeddingBackend):
+            name = "multilingual-e5-small"
+
+        register_embedding_backend("multilingual-e5-small", Marker)
+        self.addCleanup(
+            register_embedding_backend, "multilingual-e5-small", rag_vector_db.DenseE5EmbeddingBackend
+        )
+        vectors = HashEmbeddingBackend().embed_documents(self.texts)
+        self._make_db(vectors, {"dimensions": 384, "embedding_backend": "multilingual-e5-small"})
+        self.assertTrue(query_vector_db("squat depth knee", db_dir=self.db_dir))
+        self.assertIsInstance(get_embedding_backend("multilingual-e5-small"), Marker)
 
 
 if __name__ == "__main__":
