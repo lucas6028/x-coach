@@ -11,12 +11,15 @@ describe("Landing page", () => {
 
   it("renders the hero heading with key phrase", () => {
     renderWithProviders(<Landing />);
-    expect(screen.getByText(/trace to the joint/i)).toBeInTheDocument();
+    // Slogan changed in da5c8517 (landing.hero.titleAccent in src/lib/i18n.tsx).
+    expect(screen.getByText(/improve with evidence/i)).toBeInTheDocument();
   });
 
   it("renders the hero sub-copy", () => {
     renderWithProviders(<Landing />);
-    expect(screen.getByText(/reads a squat video/i)).toBeInTheDocument();
+    // Copy updated to name all three live movements (Step 9 of the movement-selection mitigation);
+    // no longer claims to read only a squat video.
+    expect(screen.getByText(/reads a squat, push-up or overhead-press video/i)).toBeInTheDocument();
   });
 
   it("renders the 'Open the demo' CTA", () => {
@@ -64,7 +67,7 @@ describe("Landing page", () => {
 
   it("renders the footer tagline", () => {
     renderWithProviders(<Landing />);
-    expect(screen.getByText(/Explainable squat coaching/i)).toBeInTheDocument();
+    expect(screen.getByText(/Explainable movement coaching/i)).toBeInTheDocument();
   });
 
   it("renders nav links for the three sections", () => {

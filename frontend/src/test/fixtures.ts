@@ -15,6 +15,10 @@ export const mockDetection: Detection = {
   peak_frame: 50,
   phase: "descent",
   evidence: { primary_label: "valgus angle", primary_value: 0.35 },
+  citation:
+    "Ford KR, et al. (2015). An evidence-based review of hip-focused neuromuscular exercise interventions to address dynamic lower extremity valgus.",
+  citation_support:
+    "Knee abduction moment predicted future ACL injury risk with 73% specificity and 78% sensitivity.",
 };
 
 export const mockRetrieval: Retrieval = {
@@ -64,6 +68,23 @@ export const mockAnalysis: Analysis = {
 export const mockCleanAnalysis: Analysis = {
   ...mockAnalysis,
   video_id: "vid_clean",
+  detections: [],
+  retrievals: [],
+};
+
+// A clip pose extraction could not measure at all: every frame failed the detector's landmark
+// validity gate, so `detections` is empty for the SAME reason `mockCleanAnalysis` is — which is
+// exactly the ambiguity MetricsCards must not render as a clean bill of health. Kept as its own
+// fixture rather than mutating `mockCleanAnalysis`, which pins the genuinely-clean branch.
+export const mockUnmeasuredAnalysis: Analysis = {
+  ...mockAnalysis,
+  video_id: "vid_unmeasured",
+  quality: {
+    lower_body_visibility_mean: 0.12,
+    valid_frame_ratio: 0,
+    valid_frames: 0,
+    total_frames: 300,
+  },
   detections: [],
   retrievals: [],
 };

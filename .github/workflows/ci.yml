@@ -44,12 +44,25 @@ jobs:
 
       # Run the deterministic suite. The heavy (torch / opencv / mediapipe) and the
       # data-dependent integration modules are skipped - see requirements-ci.txt.
+      #
+      # This list is historical and must not grow: a NEW test module that needs the heavy
+      # stack declares it itself with `pytest.importorskip("torch")` (or "cv2") above its
+      # `src.` imports, which skips the module here and still runs it locally. The entries
+      # below stay because some of them are ignored for reasons other than importability.
       - name: Run tests
         run: |
           python -m pytest tests/ -v \
             --ignore=tests/test_mediapipe_smoothing.py \
             --ignore=tests/test_rtmpose_pose_extraction.py \
             --ignore=tests/test_videomae_video_classifier.py \
+            --ignore=tests/test_videomae_features_extraction.py \
+            --ignore=tests/test_videomae_stage_a.py \
+            --ignore=tests/test_rehab24_videomae_framing_report.py \
+            --ignore=tests/test_rehab24_videomae_identity_control.py \
+            --ignore=tests/test_rehab24_videomae_position_control.py \
+            --ignore=tests/test_rehab24_videomae_checkpoint_report.py \
+            --ignore=tests/test_videomae_squat_extraction.py \
+            --ignore=tests/test_squat_video_variants.py \
             --ignore=tests/test_video_level_error_classification.py \
             --ignore=tests/test_backend_analysis.py \
             --cov --cov-branch --cov-report=xml

@@ -7,31 +7,18 @@ import { useI18n } from "../lib/i18n";
 import { handLead, type Lead } from "../lib/sixseven/gesture";
 import { stepCount, initialCount, ROUND_SECONDS, type CountState } from "../lib/sixseven/counter";
 import { loadLeaderboard, saveScore, type SixSevenEntry } from "../lib/sixseven/leaderboard";
+import { estimateKcal, EFFORT } from "../lib/calories";
+import { addCalories } from "../lib/calorieStore";
+import { waitForVideoFrame } from "../lib/videoFrame";
+import { createLivePoseSchedule, shouldRunLivePoseInference } from "../lib/livePoseScheduler";
+import { CameraError, getCameraStream } from "../lib/camera";
+import { isInLiffClient } from "../lib/liff";
 import type { PoseLandmarker } from "@mediapipe/tasks-vision";
 import { createPoseLandmarker, drawScene } from "../components/sixseven/sixSevenDetector";
 
 type Phase = "intro" | "countdown" | "playing" | "over";
 
 const POP_MS = 350;
-
-// Resolve once the <video> has a decoded frame MediaPipe can read (readyState >= HAVE_CURRENT_DATA).
-// On mobile `video.play()` resolving does NOT guarantee a decoded frame, so we wait for `loadeddata`,
-// with a timeout so a stalled camera never wedges the loading phase.
-function waitForVideoFrame(video: HTMLVideoElement, timeoutMs = 3000): Promise<void> {
-  if (video.readyState >= 2) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      video.removeEventListener("loadeddata", done);
-      resolve();
-    };
-    const timer = setTimeout(done, timeoutMs);
-    video.addEventListener("loadeddata", done);
-  });
-}
 
 // 67 — the brainrot mini-game. Do the "6-7" bob (alternate raising each hand) and every switch
 // counts one 67; keep the rhythm for a combo. React state drives the UI; a ref-backed rAF loop
@@ -52,7 +39,7 @@ export default function SixSeven() {
   const [lead, setLead] = useState<Lead>("neutral");
   const [pop, setPop] = useState(0);
 
-  const [result, setResult] = useState<SixSevenResult>({ count: 0, bestCombo: 0 });
+  const [result, setResult] = useState<SixSevenResult>({ count: 0, bestCombo: 0, kcal: 0 });
   const [submitted, setSubmitted] = useState(false);
   const [rank, setRank] = useState<number | null>(null);
 
@@ -70,7 +57,7 @@ export default function SixSeven() {
   const g = useRef({
     running: false,
     roundEnd: 0,
-    lastVideoTime: -1,
+    poseSchedule: createLivePoseSchedule(),
     lastUi: 0,
     counter: initialCount as CountState,
     lead: "neutral" as Lead,
@@ -102,7 +89,10 @@ export default function SixSeven() {
   const endRound = useCallback(() => {
     const c = g.current.counter;
     teardown();
-    setResult({ count: c.count, bestCombo: c.bestCombo });
+    // The round always runs the full clock; 67s completed are the movement signal. Record once here.
+    const kcal = estimateKcal({ durationSec: ROUND_SECONDS, moves: c.count, effort: EFFORT.sixseven });
+    addCalories("sixseven", kcal);
+    setResult({ count: c.count, bestCombo: c.bestCombo, kcal });
     setLeaderboard(loadLeaderboard());
     setSubmitted(false);
     setRank(null);
@@ -122,9 +112,8 @@ export default function SixSeven() {
     const now = performance.now();
     const secLeft = Math.max(0, Math.ceil((s.roundEnd - now) / 1000));
 
-    // Detection + counting run only on a fresh camera frame (MediaPipe needs rising timestamps).
-    if (video.currentTime !== s.lastVideoTime) {
-      s.lastVideoTime = video.currentTime;
+    // Keep GPU inference tied to useful camera cadence instead of the 60/120 Hz display rate.
+    if (shouldRunLivePoseInference(s.poseSchedule, video.currentTime, now)) {
       const lm = landmarker.detectForVideo(video, now).landmarks?.[0] ?? null;
       const hs = lm ? handLead(lm) : null;
       const lead = hs?.valid ? hs.lead : "neutral";
@@ -178,7 +167,7 @@ export default function SixSeven() {
         const s = g.current;
         s.running = true;
         s.roundEnd = performance.now() + ROUND_SECONDS * 1000;
-        s.lastVideoTime = -1;
+        s.poseSchedule = createLivePoseSchedule();
         s.lastUi = 0;
         s.counter = initialCount;
         s.lead = "neutral";
@@ -206,8 +195,17 @@ export default function SixSeven() {
       // camera — kick it off in parallel with the getUserMedia permission/stream so the two waits
       // overlap instead of stacking.
       const landmarkerPromise = createPoseLandmarker();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: 640, height: 480 },
+      // Timeout-wrapped: inside the LINE (LIFF) in-app browser on iOS getUserMedia can hang
+      // forever — the wrapper turns that into a catchable error (see lib/camera).
+      const stream = await getCameraStream({
+        // Match the 30fps inference budget so the camera ISP/decoder does not produce frames
+        // that this interaction can never consume.
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30 },
+        },
         audio: false,
       });
       // getUserMedia resolved after an unmount — stop the orphaned track and bail. Also close the
@@ -259,7 +257,10 @@ export default function SixSeven() {
       setStarting(false);
       // Show the localized message; keep the raw DOMException in the console for debugging.
       console.error("six-seven: failed to start", e);
-      setError(t("six.error"));
+      // A hung/missing camera inside the LINE in-app browser gets a specific escape-hatch
+      // hint (open in a real browser) instead of the generic failure text.
+      const liffCameraDead = e instanceof CameraError && (await isInLiffClient());
+      setError(liffCameraDead ? t("camera.liffHint") : t("six.error"));
     }
   }, [beginCountdown, teardown, t]);
 
@@ -287,7 +288,7 @@ export default function SixSeven() {
   const showCamera = phase === "playing" || phase === "countdown";
 
   return (
-    <AppLayout title={t("six.title")}>
+    <AppLayout initialSidebarOpen={false}>
       {phase === "intro" && (
         <SixSevenStartScreen
           leaderboard={leaderboard}
