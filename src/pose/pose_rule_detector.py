@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -21,6 +22,8 @@ from src.pose.geometry import (
     severity_from_range,
 )
 from src.pose.view_estimation import ViewEstimate, estimate_view_for_pose
+
+logger = logging.getLogger(__name__)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -765,12 +768,16 @@ def retrieve_contexts_for_detections(
         if not query:
             continue
         if retrieval_mode == "rag":
-            from src.knowledge.rag_vector_db import query_vector_db
+            try:
+                from src.knowledge.rag_vector_db import query_vector_db
 
-            context = {
-                "query": query,
-                "results": query_vector_db(query, db_dir=rag_db_dir, top_k=top_k),
-            }
+                context = {
+                    "query": query,
+                    "results": query_vector_db(query, db_dir=rag_db_dir, top_k=top_k),
+                }
+            except Exception as exc:  # missing DB / model load failure must not kill an analysis
+                logger.warning("RAG retrieval failed for %r: %s", query, exc)
+                context = {"query": query, "results": [], "error": str(exc)}
         else:
             context = retrieve_graph_context(query, graph_file=graph_file, hops=1, max_seeds=3, movement=movement)
         retrievals.append(

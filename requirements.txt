@@ -24,6 +24,7 @@ langchain-openrouter==0.2.6
 openrouter==0.8.1
 langchain-text-splitters==1.1.2
 pypdf==6.8.0
+fastembed==0.9.1
 beautifulsoup4==4.15.0
 torch==2.11.0
 transformers==5.5.0

@@ -33,3 +33,4 @@ tqdm==4.68.3
 networkx==3.6.1
 langchain-text-splitters==1.1.2
 pypdf==6.8.0
+fastembed==0.9.1  # dense RAG embeddings (multilingual-e5-small via ONNX; model downloads on first use)
