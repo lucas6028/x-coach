@@ -253,6 +253,15 @@ describe("liveCoach beyond Squat", () => {
     expect(events.every((e) => e.cue === null)).toBe(true);
   });
 
+  // The setup-posture trap that held Overhead Press and Shoulder Bridge back: standing tall (175)
+  // before crouching to the bar must not leave a phantom descent open that swallows the set.
+  it("counts Deadlift reps after the athlete stands, then crouches to the bar", () => {
+    const setup = [...Array(30).fill(175), ...cycle(175, 60, 60).slice(0, 30), ...Array(30).fill(60)];
+    const pulls = [...cycle(60, 175, 45), ...cycle(60, 175, 45), ...cycle(60, 175, 45), 60, 60, 60];
+    const events = run(createLiveCoach("Deadlift")!, [...setup, ...pulls].map(deadliftPose));
+    expect(events.map((e) => e.rep)).toEqual([1, 2, 3]);
+  });
+
   // Jumping Jacks' live count is held back (repSignal.RepSpec.live); these exercise the machine on
   // its ratio signal and dormant threshold, so turning it on starts from a tested counter.
   const jacks = () => createLiveCoach("Jumping Jacks", { ...repSpec("Jumping Jacks")!, live: true })!;
