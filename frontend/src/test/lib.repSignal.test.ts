@@ -305,6 +305,13 @@ describe("REP_SPECS", () => {
     expect(planned).toEqual(["Bicep Curl", "Lunge", "Push-up", "Row", "Sit-up", "Squat"]);
   });
 
+  // Pinned literally: `live` defaults to false, so a dropped `live: true` would silently stop a
+  // movement counting, and the golden test does not check this knob.
+  it("counts live only for the six original movements and Deadlift", () => {
+    const live = Object.entries(REP_SPECS).filter(([, s]) => s.live).map(([m]) => m).sort();
+    expect(live).toEqual(["Bicep Curl", "Deadlift", "Lunge", "Push-up", "Row", "Sit-up", "Squat"]);
+  });
+
   it("repSpec ignores the prototype chain", () => {
     expect(repSpec("toString")).toBeNull();
     expect(repSpec("Deadlift")?.repStart).toBe("flexed");

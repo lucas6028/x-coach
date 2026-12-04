@@ -7,9 +7,9 @@ file pins landmarks->signal, which is the other half and the one nothing else co
 
 Every value comes from the movement's REAL detector -- `compute_raw`, read at `rep_signal` -- not
 from a restated formula, so the fixture pins the TS port to whatever the backend actually segments
-on. The detector's rep knobs are recorded too: the browser passes none, so a movement whose knobs
-leave the defaults are segmented with those knobs on the TS side too (REP_SPECS), and the TS golden
-test asserts the recorded knobs equal the ones it passes.
+on. The detector's rep knobs are recorded too: the browser segments each movement with its own
+(REP_SPECS in frontend/src/lib/repSignal.ts), and the TS golden test asserts they equal the
+recorded ones.
 
 Regenerate only when the Python formula deliberately changes, or a movement is ported:
     .venv\\Scripts\\python.exe scripts/pose/capture_rep_signal_golden.py <pose.json>

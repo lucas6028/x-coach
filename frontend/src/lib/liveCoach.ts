@@ -20,8 +20,9 @@
 // finished signal, so this is a streaming state machine over the same per-movement rep signal
 // (repSignal.REP_SPECS), with a band measured from the rep's own top and valley.
 //
-// ONE SHAPE FOR SIXTEEN MOVEMENTS. The machine wants "high at rest, dips at the effort peak". Each
-// movement's signal is oriented into that shape first (`liveOriented`): a `max`-polarity movement
+// ONE SHAPE FOR EVERY MOVEMENT. Seven movements count live today (repSignal.RepSpec.live says
+// which and why the rest wait); all of them run this one machine. The machine wants "high at rest,
+// dips at the effort peak". Each movement's signal is oriented into that shape first (`liveOriented`): a `max`-polarity movement
 // is negated, a rectified one is folded with |x| first, and a `flexed` movement (Deadlift, which
 // rests on the floor) is flipped again — otherwise the counter would fire as the NEXT pull reaches
 // lockout, and the last rep of every set would never be counted.
@@ -44,15 +45,9 @@ export interface LiveCoach {
   push(landmarks: SignalLandmark[] | null | undefined, timeMs: number): LiveRepEvent | null;
 }
 
-/** Degrees an angle signal must fall below the rep's top before a descent counts as started.
- *  Every angle-signal movement's `liveEnter`; ratio signals carry their own (repSignal.REP_SPECS). */
-export const ENTER_DROP_DEG = 25;
 /** Fraction of the excursion that must be recovered for the rep to count as finished
  *  (repSegmentation.EXIT_FRACTION, applied to this rep's own range). */
 export const EXIT_FRACTION = 0.65;
-/** repSegmentation.DEFAULT_MIN_REP_SECONDS: anything shorter is a landmark blip, not a rep. Each
- *  movement uses its own spec.minRepSeconds (High Knee 0.15 s); this is the default one. */
-export const MIN_REP_MS = 400;
 /** A rep in progress is abandoned when the body has been out of frame this long. */
 export const LOST_BODY_MS = 1500;
 const SMOOTH_WINDOW = 5;
@@ -121,8 +116,15 @@ export function liveCoachHasCues(movement: string): boolean {
   return movement === "Squat";
 }
 
-export function createLiveCoach(movement: string): LiveCoach | null {
-  const spec = repSpec(movement);
+/**
+ * The live counter for `movement`, or null when it does not count live. How far the signal must
+ * leave the rep's rest end to start a rep is `spec.liveEnter`; anything shorter than
+ * `spec.minRepSeconds` is a landmark blip, not a rep.
+ *
+ * `spec` defaults to the movement's own; tests pass a copy with `live: true` to exercise the
+ * machine on a movement whose live count is held back.
+ */
+export function createLiveCoach(movement: string, spec: RepSpec | null = repSpec(movement)): LiveCoach | null {
   if (!spec || !spec.live) return null;
   const enterDrop = spec.liveEnter;
   const withCues = liveCoachHasCues(movement);

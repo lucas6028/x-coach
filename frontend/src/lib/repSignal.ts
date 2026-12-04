@@ -20,7 +20,7 @@
 // tests/fixtures/rep_signal_golden.json (lib.repSignal.golden.test.ts) does, so change a function
 // here only alongside its Python twin, and regenerate that file when you do.
 
-import type { Polarity, RepStart } from "./repSegmentation";
+import { DEFAULT_MIN_REP_SECONDS, type Polarity, type RepStart } from "./repSegmentation";
 
 const LANDMARK_COUNT = 33;
 /** geometry.py:7 — a landmark at or above this is trusted; below it the point does not exist. */
@@ -398,23 +398,37 @@ export function torsoTwistOffset(landmarks: SignalLandmark[] | null | undefined)
  *
  * WHERE THE NUMBERS COME FROM (2026-12-04, replaying real pose JSONs through planReps/refineSegments
  * and createLiveCoach; the shipped Squat reproduced its own corpus bar there, 100% exact, p95 0):
- *   - `plan` stays OFF for all ten movements added after the first six. None meets the bar the
- *     six were shipped on (>= 98% of analyzed reps refined to Python's full-rate boundary exactly,
- *     p95 0 frames): Leg Abduction 93.8% / p95 2.4 (REHAB24 Ex4, 24 clips), Arm Abduction 92.3% /
- *     p95 1.3 (Ex1, 26), Arm VW 77.8% / p95 57 (Ex2, 24); Jumping Jacks and High Knee also score
- *     per rep worse than whole-clip (jumping_jacks.py, high_knee.py). Unplanned movements skip the
- *     coarse pass instead, which is their only speed-up.
- *   - `liveEnter`, chosen IN-SAMPLE on those same clips by live-count error against the annotated
- *     rep counts (REHAB24 Segmentation.csv), so treat it as provisional: Arm Abduction 10 deg (MAE
- *     0.69 reps front camera, 1.69 side), Arm VW 80 deg (1.00 / 2.83). The REHAB24 arm landmarks
- *     were replayed in 2-D (z = 0, visibility = 1). Jumping Jacks 0.3 has no annotated counts;
- *     against Python's own segmentation of 356 EgoExo clips it is within one rep on 94%.
- *   - `live` OFF: Leg Abduction (best threshold still off by 2.9 reps per clip front-on, 8 from the
- *     side), High Knee (no threshold within 2.8 reps of Python even on side views), Torso Twist and
- *     Band Pull Apart (no footage on disk to choose a threshold from).
- *   - Deadlift, Overhead Press, Shoulder Bridge: no footage on disk either; they keep the angle
- *     movements' 25 deg because their documented excursions are far larger (bridge ~130 -> 180
- *     deg, deadlift lockout above 165 deg). Unmeasured.
+ *   - `plan` stays OFF for all ten movements added after the first six. The bar is the one Squat
+ *     shipped on (>= 98% of analyzed reps refined to Python's full-rate boundary exactly, p95 0
+ *     frames); none of the ten meets it: Leg Abduction 93.8% / p95 2.4 (REHAB24 Ex4, 24 clips),
+ *     Arm Abduction 92.3% / p95 1.3 (Ex1, 26), Arm VW 77.8% / p95 57 (Ex2, 24); Jumping Jacks and
+ *     High Knee also score per rep worse than whole-clip (jumping_jacks.py, high_knee.py).
+ *     Unplanned movements skip the coarse pass instead, which is their only speed-up.
+ *   - Only Squat was measured against that bar. The coarse-pass constants (COARSE_STRIDE,
+ *     REP_PADDING_FRAMES) were measured on squat clips only; Push-up, Lunge, Row, Bicep Curl and
+ *     Sit-up inherit them unmeasured, and a rep the padding is too narrow for surfaces as
+ *     `refined: "clipped"`, which the backend logs.
+ *
+ * `live` is ON for the six original movements and Deadlift, and OFF for everything else:
+ *   - Arm VW, Arm Abduction, Overhead Press, Shoulder Bridge, Jumping Jacks: OFF pending a
+ *     settle gate (counting starts the moment the record tap lands, so a setup posture or a turn to
+ *     face the camera can open a rep the movement never closes, or count a phantom one), a
+ *     z-zeroed arm elevation (the thresholds below were tuned on 2-D replays, while the live signal
+ *     uses MediaPipe z), and a min-rep floor scaled to the entry-to-exit slice it times (fast
+ *     Jumping Jacks fall under the whole-rep 0.4 s and stop counting). PR #102 review, 2026-12-04.
+ *     Their `liveEnter` values are kept for that follow-up and are dormant until then. They were
+ *     chosen IN-SAMPLE by live-count error against the annotated rep counts (REHAB24
+ *     Segmentation.csv): Arm Abduction 10 deg (MAE 0.69 reps front camera, 1.69 side), Arm VW 80
+ *     deg (1.00 / 2.83), arm landmarks replayed in 2-D (z = 0, visibility = 1). Jumping Jacks 0.3
+ *     has no annotated counts; against Python's own segmentation of 356 EgoExo clips it is within
+ *     one rep on 94%.
+ *   - Leg Abduction (best threshold still off by 2.9 reps per clip front-on, 8 from the side),
+ *     High Knee (no threshold within 2.8 reps of Python even on side views), Torso Twist and Band
+ *     Pull Apart (no footage on disk to choose a threshold from).
+ *   - Deadlift is ON with the angle movements' 25 deg, UNMEASURED: no footage on disk; its
+ *     documented excursion (lockout above 165 deg) is far larger than the threshold.
+ *   - A spec must opt in with `live: true`; `liveEnter` defaults to 25, which is degrees and means
+ *     nothing for a ratio or cosine signal, so such a spec must set its own.
  */
 export interface RepSpec {
   signal: (landmarks: SignalLandmark[] | null | undefined) => number;
@@ -428,33 +442,33 @@ export interface RepSpec {
 }
 
 const DEFAULTS = {
-  polarity: "min", rectify: false, repStart: "extended", minRepSeconds: 0.4, plan: false, live: true,
-  liveEnter: 25,
+  polarity: "min", rectify: false, repStart: "extended", minRepSeconds: DEFAULT_MIN_REP_SECONDS,
+  plan: false, live: false, liveEnter: 25,
 } as const;
 
 export const REP_SPECS: Record<string, RepSpec> = {
-  Squat: { ...DEFAULTS, signal: avgKneeAngle, plan: true },
-  "Push-up": { ...DEFAULTS, signal: pushUpMinElbowAngle, plan: true },
-  Lunge: { ...DEFAULTS, signal: lungeMinKneeAngle, plan: true },
-  Row: { ...DEFAULTS, signal: rowMinElbowAngle, plan: true },
-  "Bicep Curl": { ...DEFAULTS, signal: bicepCurlAvgElbowAngle, plan: true },
-  "Sit-up": { ...DEFAULTS, signal: sitUpHipAngle, plan: true },
+  Squat: { ...DEFAULTS, signal: avgKneeAngle, plan: true, live: true },
+  "Push-up": { ...DEFAULTS, signal: pushUpMinElbowAngle, plan: true, live: true },
+  Lunge: { ...DEFAULTS, signal: lungeMinKneeAngle, plan: true, live: true },
+  Row: { ...DEFAULTS, signal: rowMinElbowAngle, plan: true, live: true },
+  "Bicep Curl": { ...DEFAULTS, signal: bicepCurlAvgElbowAngle, plan: true, live: true },
+  "Sit-up": { ...DEFAULTS, signal: sitUpHipAngle, plan: true, live: true },
   "Arm VW": { ...DEFAULTS, signal: avgArmElevation, liveEnter: 80 },
   // Same formula AND gate as Bicep Curl's (overhead_press.py ohp_compute_raw).
   "Overhead Press": { ...DEFAULTS, signal: bicepCurlAvgElbowAngle, polarity: "max" },
   "Arm Abduction": { ...DEFAULTS, signal: avgArmElevation, polarity: "max", liveEnter: 10 },
-  "Leg Abduction": { ...DEFAULTS, signal: legAbductionThighTrunk, polarity: "max", live: false },
+  "Leg Abduction": { ...DEFAULTS, signal: legAbductionThighTrunk, polarity: "max" },
   // Same formula AND gate as Sit-up's (shoulder_bridge.py:150-184).
   "Shoulder Bridge": { ...DEFAULTS, signal: sitUpHipAngle, polarity: "max" },
-  "Band Pull Apart": { ...DEFAULTS, signal: bandPullApartSpread, polarity: "max", live: false },
-  Deadlift: { ...DEFAULTS, signal: deadliftHipAngle, repStart: "flexed" },
+  "Band Pull Apart": { ...DEFAULTS, signal: bandPullApartSpread, polarity: "max" },
+  Deadlift: { ...DEFAULTS, signal: deadliftHipAngle, repStart: "flexed", live: true },
   "Jumping Jacks": { ...DEFAULTS, signal: jumpingJacksStanceRatio, polarity: "max", liveEnter: 0.3 },
   "High Knee": {
     ...DEFAULTS, signal: highKneeElevationDifference, polarity: "max", rectify: true,
-    minRepSeconds: 0.15, live: false,
+    minRepSeconds: 0.15,
   },
   "Torso Twist": {
-    ...DEFAULTS, signal: torsoTwistOffset, polarity: "max", rectify: true, live: false,
+    ...DEFAULTS, signal: torsoTwistOffset, polarity: "max", rectify: true,
   },
 };
 

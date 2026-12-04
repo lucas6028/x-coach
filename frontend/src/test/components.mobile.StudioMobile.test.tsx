@@ -91,7 +91,7 @@ describe("StudioMobile — headline", () => {
   it("shows the clip's rep total, not one fault's rep_count", () => {
     const segment = (index: number, partial = false) => ({
       index, start_frame: index * 30, end_frame: index * 30 + 29,
-      start_time: index, end_time: index + 0.97, analyzed: true, partial,
+      start_time: index, end_time: index + 0.97, analyzed: [2, 4, 6].includes(index), partial,
     });
     const withReps = {
       ...mockAnalysis,
@@ -107,6 +107,16 @@ describe("StudioMobile — headline", () => {
     // Once in the headline row, once in the stage's floating metrics card.
     expect(screen.getAllByText("Reps")).toHaveLength(2);
     expect(screen.getAllByText("6")).toHaveLength(2);
+  });
+
+  // An unplanned movement takes the segmentation_disabled fallback and reports detected 0: no
+  // "Reps 0" tile.
+  it("omits the reps tile when the browser did not segment the clip", () => {
+    renderStudio({
+      ...mockAnalysis,
+      reps: { detected: 0, analyzed: [], max_reps: 3, fallback: "segmentation_disabled", segments: [] },
+    });
+    expect(screen.queryByText("Reps")).not.toBeInTheDocument();
   });
 });
 

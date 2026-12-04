@@ -1,7 +1,9 @@
 import type { Analysis } from "../api";
 
 /**
- * How many repetitions the clip held, or undefined when the analysis found none to count.
+ * How many rep windows the analysis found, or undefined when it found none to count. This
+ * includes a truncated window at either edge of the clip (a rep cut off by the record tap or the
+ * stop press), so it can read one more than the reps completed — the same as the caption, by design.
  *
  * NOT `detections[].rep_count`: that is how many reps ONE FAULT occurred in, so a 10-rep set with
  * one shallow rep read "1" and a clean set read nothing. `reps.detected` is the same number the

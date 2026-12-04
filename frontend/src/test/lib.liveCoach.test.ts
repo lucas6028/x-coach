@@ -8,7 +8,7 @@ import {
   torsoLeanDeg,
   type LiveRepEvent,
 } from "../lib/liveCoach";
-import { avgKneeAngle, type SignalLandmark } from "../lib/repSignal";
+import { avgKneeAngle, repSpec, type SignalLandmark } from "../lib/repSignal";
 
 const FRAME_MS = 1000 / 30;
 
@@ -92,7 +92,10 @@ describe("liveCoach", () => {
     expect(liveCoachSupports("Deadlift")).toBe(true);
     expect(liveCoachHasCues("Deadlift")).toBe(false);
     // Specs whose live count is held back (repSignal.RepSpec.live), and a non-movement.
-    for (const movement of ["Leg Abduction", "High Knee", "Torso Twist", "Band Pull Apart", "toString"]) {
+    for (const movement of [
+      "Leg Abduction", "High Knee", "Torso Twist", "Band Pull Apart", "Arm VW", "Arm Abduction",
+      "Overhead Press", "Shoulder Bridge", "Jumping Jacks", "toString",
+    ]) {
       expect(liveCoachSupports(movement)).toBe(false);
       expect(createLiveCoach(movement)).toBeNull();
     }
@@ -250,14 +253,18 @@ describe("liveCoach beyond Squat", () => {
     expect(events.every((e) => e.cue === null)).toBe(true);
   });
 
+  // Jumping Jacks' live count is held back (repSignal.RepSpec.live); these exercise the machine on
+  // its ratio signal and dormant threshold, so turning it on starts from a tested counter.
+  const jacks = () => createLiveCoach("Jumping Jacks", { ...repSpec("Jumping Jacks")!, live: true })!;
+
   it("counts Jumping Jacks on their ratio signal, peak = widest stance", () => {
     const ratios = [...cycle(1, 2.2, 30), ...cycle(1, 2.2, 30), ...cycle(1, 2.2, 30), 1, 1];
-    const events = run(createLiveCoach("Jumping Jacks")!, ratios.map(jackPose));
+    const events = run(jacks(), ratios.map(jackPose));
     expect(events.map((e) => e.rep)).toEqual([1, 2, 3]);
   });
 
   it("does not count a jumping-jack wobble smaller than the movement's own entry threshold", () => {
     const ratios = [...cycle(1, 1.2, 30), ...cycle(1, 1.2, 30)];
-    expect(run(createLiveCoach("Jumping Jacks")!, ratios.map(jackPose))).toEqual([]);
+    expect(run(jacks(), ratios.map(jackPose))).toEqual([]);
   });
 });
