@@ -14,8 +14,18 @@ import {
   percentile as percentileOf,
   segmentReps,
   type Polarity,
+  type RepStart,
   type RepWindow,
 } from "./repSegmentation";
+
+/** A movement's rep knobs as the planner needs them (repSignal.RepSpec carries the same fields).
+ *  Defaults are Squat's, so a caller that passes none keeps the original behaviour. */
+export interface RepKnobs {
+  polarity?: Polarity;
+  rectify?: boolean;
+  repStart?: RepStart;
+  minRepSeconds?: number;
+}
 
 /** The grid every frame_index is expressed on, matching poseExtract's fixed sampling cadence. */
 export const CANONICAL_FPS = 30;
@@ -57,12 +67,23 @@ export const REP_PADDING_FRAMES = 24;
 
 export interface FrameSpan { start: number; end: number }
 
-/** The position of the deepest sample in `window`, skipping non-finite samples. */
-export function valleyPosition(signal: number[], window: RepWindow): number {
+/**
+ * The sample a rep's span is centred on, skipping non-finite samples.
+ *
+ * For an `extended` rep (rest -> effort peak -> rest) that is the effort peak: the deepest sample
+ * AFTER orientation, so a `max`-polarity movement anchors on its highest raw value and a rectified
+ * one on its largest |value|. A `flexed` rep (Deadlift: floor -> lockout -> floor) runs valley to
+ * valley, so its effort peak sits ON the window's edges; anchoring there would centre the span on
+ * a boundary and clip half the rep. Its anchor is the interior extreme instead, the lockout.
+ */
+export function valleyPosition(signal: number[], window: RepWindow, knobs: RepKnobs = {}): number {
+  const values = oriented(signal, knobs.polarity ?? "min", knobs.rectify ?? false);
+  const sign = knobs.repStart === "flexed" ? -1 : 1;
   let best = window.start;
   let bestValue = Infinity;
   for (let i = window.start; i <= window.end; i += 1) {
-    if (Number.isFinite(signal[i]) && signal[i] < bestValue) { bestValue = signal[i]; best = i; }
+    const v = sign * values[i];
+    if (Number.isFinite(v) && v < bestValue) { bestValue = v; best = i; }
   }
   return best;
 }
@@ -92,9 +113,9 @@ export function coarseBand(
 
 /** The frames to extract densely for one coarse-detected rep, in canonical frame_index space. */
 export function spanForRep(
-  coarseSignal: number[], rep: RepWindow, lastFrameIndex: number
+  coarseSignal: number[], rep: RepWindow, lastFrameIndex: number, knobs: RepKnobs = {}
 ): FrameSpan {
-  const valleyFrame = valleyPosition(coarseSignal, rep) * COARSE_STRIDE;
+  const valleyFrame = valleyPosition(coarseSignal, rep, knobs) * COARSE_STRIDE;
   // floor, not ceil: the 98.6% coverage figure REP_PADDING_FRAMES is set from was measured with
   // Python's `(end - start + 1) * STRIDE // 2`, and tests/test_coarse_segmentation_corpus.py
   // re-measures it the same way. A one-frame difference is immaterial next to a 24-frame pad, but
@@ -154,14 +175,17 @@ export type Refinement = true | false | "clipped";
  */
 export function refineWindow(
   denseSignal: (number | undefined)[], span: FrameSpan, coarse: FrameSpan,
-  fps: number, lastFrameIndex: number, band: { low: number; high: number } | null
+  fps: number, lastFrameIndex: number, band: { low: number; high: number } | null,
+  knobs: RepKnobs = {}
 ): { start: number; end: number; refined: Refinement } {
   const slice: number[] = [];
   for (let i = span.start; i <= span.end; i += 1) {
     const value = denseSignal[i];
     slice.push(value === undefined ? NaN : value);
   }
-  const windows = segmentReps(centeredMedian(slice, DENSE_SMOOTH_WINDOW), { fps, band: band ?? undefined });
+  const windows = segmentReps(
+    centeredMedian(slice, DENSE_SMOOTH_WINDOW), { fps, ...knobs, band: band ?? undefined }
+  );
   if (windows.length === 0) {
     // Fall back to the coarse boundary, but clamped INTO the extracted span: `coarse` is the
     // pre-padding rep window, and the valley anchor (spec §2.8) only guarantees the valley itself

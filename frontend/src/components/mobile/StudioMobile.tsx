@@ -20,6 +20,7 @@ import PreviousSessionsCard from "../studio/PreviousSessionsCard";
 import { LumenAvatar } from "../LumenLoader";
 import Nlf3dPanel from "../nlf/Nlf3dPanel";
 import MobileVideoCard from "./MobileVideoCard";
+import { repTotal } from "../../lib/repTotal";
 
 interface Props {
   analysis: Analysis;
@@ -100,7 +101,7 @@ export default function StudioMobile({
   const byFault = retrievalByFault(analysis.retrievals);
 
   const duration = analysis.metadata.total_frames / (analysis.metadata.fps || 30);
-  const reps = analysis.detections.find((d) => typeof d.rep_count === "number")?.rep_count;
+  const reps = repTotal(analysis);
   const q = analysis.quality;
 
   // Faults whose rule cites a paper, one entry per fault: `merge_by_fault` already collapses

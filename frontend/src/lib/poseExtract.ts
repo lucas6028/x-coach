@@ -9,12 +9,19 @@ import { resolveDuration } from "./mediaDuration";
 import { createPoseInferenceRunner, type PoseInferenceRunner } from "./poseInference";
 import type { PoseTier } from "./poseTier";
 import { LIVE_OVERLAY_TIER } from "./poseTier";
-import { TS_REP_SIGNALS, centeredMedian, type SignalLandmark } from "./repSignal";
+import { centeredMedian, repSpec, type RepSpec, type SignalLandmark } from "./repSignal";
 import { segmentReps, selectReps } from "./repSegmentation";
 import {
   COARSE_SMOOTH_WINDOW, COARSE_STRIDE, CANONICAL_FPS, coarseBand, frameIndexAt, mergeSpans,
-  refineWindow, spanForRep, spanFrameIndices, type FrameSpan, type Refinement,
+  refineWindow, spanForRep, spanFrameIndices, type FrameSpan, type RepKnobs, type Refinement,
 } from "./repSpans";
+
+function knobsOf(spec: RepSpec): RepKnobs {
+  return {
+    polarity: spec.polarity, rectify: spec.rectify, repStart: spec.repStart,
+    minRepSeconds: spec.minRepSeconds,
+  };
+}
 
 const LANDMARK_COUNT = 33;
 export const MAX_POSE_ANALYSIS_DURATION_SECONDS = 90;
@@ -94,15 +101,14 @@ export function planReps(
   const fallbackPlan = (fallback: RepsFallback, segments: RepSegment[] = []) =>
     ({ plan: { max_reps: maxReps, fallback, segments }, spans: wholeClip });
 
-  // NOT `movement in TS_REP_SIGNALS`: `in` walks the prototype chain, so a movement named
-  // "toString" or "constructor" would pass the guard and then be called as a signal function,
-  // producing garbage instead of the segmentation_disabled fallback this guard exists to give it.
-  if (!Object.prototype.hasOwnProperty.call(TS_REP_SIGNALS, movement)) {
-    return fallbackPlan("segmentation_disabled");
-  }
+  // A movement with no spec, or one whose `plan` is off, is extracted and scored whole: see
+  // repSignal.RepSpec.plan for why per-rep scoring is not switched on for every movement.
+  const spec = repSpec(movement);
+  if (!spec || !spec.plan) return fallbackPlan("segmentation_disabled");
+  const knobs = knobsOf(spec);
 
   const smoothed = centeredMedian(coarseSignal, COARSE_SMOOTH_WINDOW);
-  const reps = segmentReps(smoothed, { fps: CANONICAL_FPS / COARSE_STRIDE });
+  const reps = segmentReps(smoothed, { fps: CANONICAL_FPS / COARSE_STRIDE, ...knobs });
   if (reps.length === 0) return fallbackPlan("no_reps_detected");
   if (reps.every((rep) => rep.partial)) {
     // A tightly-trimmed single-rep clip looks like this; analysing it whole is correct for it.
@@ -121,7 +127,7 @@ export function planReps(
 
   const spans = mergeSpans(
     reps.filter((rep) => analyzed.has(rep.index))
-        .map((rep) => spanForRep(smoothed, rep, lastFrameIndex))
+        .map((rep) => spanForRep(smoothed, rep, lastFrameIndex, knobs))
   );
   return { plan: { max_reps: maxReps, fallback: null, segments }, spans };
 }
@@ -138,9 +144,11 @@ export function planReps(
  */
 export function refineSegments(
   plan: RepsPlan, spans: FrameSpan[], denseSignal: (number | undefined)[],
-  lastFrameIndex: number, coarseSignal: number[]
+  lastFrameIndex: number, coarseSignal: number[], movement = "Squat"
 ): RepsPlan {
   if (plan.fallback !== null) return plan;
+  const spec = repSpec(movement);
+  const knobs = spec ? knobsOf(spec) : {};
   // Squat's defaults; a movement with rep knobs would pass its own, and coarseBand orients
   // internally so the band lands in the same space segmentReps compares against.
   //
@@ -150,7 +158,9 @@ export function refineSegments(
   // the same smoothed way. Handing coarseBand the raw signal here would derive the refinement band
   // from a different array than the one the corpus test (and REP_PADDING_FRAMES) certify, even
   // though both are called `coarseSignal` — a certification gap, not (as measured) a numeric one.
-  const band = coarseBand(centeredMedian(coarseSignal, COARSE_SMOOTH_WINDOW));
+  const band = coarseBand(
+    centeredMedian(coarseSignal, COARSE_SMOOTH_WINDOW), knobs.polarity, knobs.rectify
+  );
   const segments = plan.segments.map((segment) => {
     if (!segment.analyzed) return segment;
     const coarse = { start: segment.start_frame, end: segment.end_frame };
@@ -158,7 +168,7 @@ export function refineSegments(
       ?? spans.find((s) => s.start <= coarse.end && coarse.start <= s.end);
     if (!span) return segment;
     const { start, end, refined } =
-      refineWindow(denseSignal, span, coarse, CANONICAL_FPS, lastFrameIndex, band);
+      refineWindow(denseSignal, span, coarse, CANONICAL_FPS, lastFrameIndex, band, knobs);
     return { ...segment, start_frame: start, end_frame: end, refined };
   });
   return { ...plan, segments: clampAgainstNeighbours(segments) };
@@ -276,9 +286,14 @@ export async function extractPoseWithReps(
   metadataReady.catch(() => undefined);
   video.src = url;
 
+  // A movement the browser does not plan for is extracted whole, so the coarse pass would locate
+  // reps nobody uses: skip it, and its model load, entirely.
+  const spec = repSpec(movement);
+  const planned = spec?.plan === true;
+  const signal = spec?.signal;
   const coarseLoadStart = timing ? performance.now() : 0;
-  const coarseLandmarker = await createPoseInferenceRunner(LIVE_OVERLAY_TIER);
-  if (timing) logTiming("coarse model load", performance.now() - coarseLoadStart);
+  const coarseLandmarker = planned ? await createPoseInferenceRunner(LIVE_OVERLAY_TIER) : null;
+  if (timing && planned) logTiming("coarse model load", performance.now() - coarseLoadStart);
   try {
     await metadataReady;
     const duration = await resolveDuration(video);
@@ -288,15 +303,18 @@ export async function extractPoseWithReps(
     const lastFrameIndex = Math.max(0, frameIndexAt(duration) - 1);
 
     // Pass 1 — coarse. Lite, every COARSE_STRIDE-th frame, only to locate repetitions.
-    const coarseIndices: number[] = [];
-    for (let i = 0; i <= lastFrameIndex; i += COARSE_STRIDE) coarseIndices.push(i);
-    const coarsePassStart = timing ? performance.now() : 0;
-    const coarseFrames = await sampleFrames(video, coarseLandmarker, coarseIndices,
-      (p) => onProgress?.(p * COARSE_PROGRESS_SHARE));
-    if (timing) logTiming("coarse pass", performance.now() - coarsePassStart);
-    const signal = TS_REP_SIGNALS[movement];
-    const coarseSignal = coarseFrames.map((f) =>
-      signal ? signal(f.landmarks as SignalLandmark[] | null) : NaN);
+    let coarseSignal: number[] = [];
+    if (coarseLandmarker && signal) {
+      const coarseIndices: number[] = [];
+      for (let i = 0; i <= lastFrameIndex; i += COARSE_STRIDE) coarseIndices.push(i);
+      const coarsePassStart = timing ? performance.now() : 0;
+      const coarseFrames = await sampleFrames(video, coarseLandmarker, coarseIndices,
+        (p) => onProgress?.(p * COARSE_PROGRESS_SHARE));
+      if (timing) logTiming("coarse pass", performance.now() - coarsePassStart);
+      coarseSignal = coarseFrames.map((f) => signal(f.landmarks as SignalLandmark[] | null));
+    }
+    const denseBase = planned ? COARSE_PROGRESS_SHARE : 0;
+    const denseShare = planned ? DENSE_PROGRESS_SHARE : 1;
     const { plan, spans } = planReps(coarseSignal, maxReps, lastFrameIndex, movement);
 
     // Pass 2 — dense, at the user's tier, over the padded spans only. ALWAYS a fresh instance,
@@ -322,7 +340,7 @@ export async function extractPoseWithReps(
     try {
       const densePassStart = timing ? performance.now() : 0;
       denseFrames = await sampleFrames(video, denseLandmarker, denseIndices,
-        (p) => onProgress?.(COARSE_PROGRESS_SHARE + p * DENSE_PROGRESS_SHARE));
+        (p) => onProgress?.(denseBase + p * denseShare));
       if (timing) logTiming("dense pass", performance.now() - densePassStart);
     } finally {
       denseLandmarker.close();
@@ -353,10 +371,10 @@ export async function extractPoseWithReps(
         },
         frames,
       },
-      reps: refineSegments(plan, spans, denseSignal, lastFrameIndex, coarseSignal),
+      reps: refineSegments(plan, spans, denseSignal, lastFrameIndex, coarseSignal, movement),
     };
   } finally {
-    coarseLandmarker.close();
+    coarseLandmarker?.close();
     URL.revokeObjectURL(url);
     // Release the decoder, not just the URL: the thumbnail capture opens a second element on the
     // same clip right after this returns, and iOS caps how many video decoders a page may hold.

@@ -7,6 +7,15 @@ import {
   pushUpMinElbowAngle,
   rowMinElbowAngle,
   sitUpHipAngle,
+  avgArmElevation,
+  bandPullApartSpread,
+  deadliftHipAngle,
+  highKneeElevationDifference,
+  jumpingJacksStanceRatio,
+  legAbductionThighTrunk,
+  repSpec,
+  REP_SPECS,
+  torsoTwistOffset,
   TS_REP_SIGNALS,
   type SignalLandmark,
 } from "../lib/repSignal";
@@ -201,10 +210,12 @@ describe("sitUpHipAngle", () => {
 });
 
 describe("TS_REP_SIGNALS", () => {
-  it("covers the movements ported so far, by registry name", () => {
-    expect(Object.keys(TS_REP_SIGNALS)).toEqual(
-      ["Squat", "Push-up", "Lunge", "Row", "Bicep Curl", "Sit-up"]
-    );
+  it("covers all sixteen registered movements, by registry name", () => {
+    expect(Object.keys(TS_REP_SIGNALS).sort()).toEqual([
+      "Arm Abduction", "Arm VW", "Band Pull Apart", "Bicep Curl", "Deadlift", "High Knee",
+      "Jumping Jacks", "Leg Abduction", "Lunge", "Overhead Press", "Push-up", "Row",
+      "Shoulder Bridge", "Sit-up", "Squat", "Torso Twist",
+    ]);
     expect(TS_REP_SIGNALS.Squat(STRAIGHT)).toBeCloseTo(180, 4);
     expect(TS_REP_SIGNALS["Bicep Curl"](ARMS)).toBeCloseTo(135, 4);
   });
@@ -214,5 +225,95 @@ describe("TS_REP_SIGNALS", () => {
       expect(Number.isNaN(signal(null))).toBe(true);
       expect(Number.isNaN(signal([]))).toBe(true);
     }
+  });
+});
+
+// A front-on standing figure in image coordinates (y grows downward): shoulders at y 0.3, hips at
+// 0.5, knees 0.7, ankles 0.9, both sides 0.2 apart. Tests move single points from here.
+function standing(): Record<number, [number, number, number]> {
+  return {
+    7: [0.45, 0.2, 0], 8: [0.55, 0.2, 0],
+    11: [0.4, 0.3, 0], 12: [0.6, 0.3, 0],
+    13: [0.4, 0.4, 0], 14: [0.6, 0.4, 0],
+    15: [0.4, 0.5, 0], 16: [0.6, 0.5, 0],
+    23: [0.4, 0.5, 0], 24: [0.6, 0.5, 0],
+    25: [0.4, 0.7, 0], 26: [0.6, 0.7, 0],
+    27: [0.4, 0.9, 0], 28: [0.6, 0.9, 0],
+  };
+}
+
+describe("the 2-D signals ported for the other ten movements", () => {
+  it("avgArmElevation reads an arm at the side as ~0 and horizontal as 90", () => {
+    expect(avgArmElevation(skeleton(standing()))).toBeCloseTo(0, 4);
+    const raised = { ...standing(), 13: [0.2, 0.3, 0] as [number, number, number], 14: [0.8, 0.3, 0] as [number, number, number] };
+    expect(avgArmElevation(skeleton(raised))).toBeCloseTo(90, 4);
+  });
+
+  it("legAbductionThighTrunk takes the LARGER side", () => {
+    const lifted = { ...standing(), 26: [0.8, 0.5, 0] as [number, number, number] };
+    expect(legAbductionThighTrunk(skeleton(lifted))).toBeCloseTo(90, 4);
+    expect(legAbductionThighTrunk(skeleton(standing()))).toBeCloseTo(0, 4);
+  });
+
+  it("deadliftHipAngle is 180 standing tall and NaN on a degenerate trunk", () => {
+    expect(deadliftHipAngle(skeleton(standing()))).toBeCloseTo(180, 4);
+    const folded = { ...standing(), 11: [0.4, 0.5, 0] as [number, number, number], 12: [0.6, 0.5, 0] as [number, number, number] };
+    expect(deadliftHipAngle(skeleton(folded))).toBeNaN();
+  });
+
+  it("jumpingJacksStanceRatio is ankle width over shoulder width", () => {
+    expect(jumpingJacksStanceRatio(skeleton(standing()))).toBeCloseTo(1, 6);
+    const wide = { ...standing(), 27: [0.2, 0.9, 0] as [number, number, number], 28: [0.8, 0.9, 0] as [number, number, number] };
+    expect(jumpingJacksStanceRatio(skeleton(wide))).toBeCloseTo(3, 6);
+    const narrow = { ...standing(), 11: [0.5, 0.3, 0] as [number, number, number], 12: [0.5, 0.3, 0] as [number, number, number] };
+    expect(jumpingJacksStanceRatio(skeleton(narrow))).toBeNaN();
+  });
+
+  it("bandPullApartSpread is wrist spread over shoulder width, and gates on the ears", () => {
+    expect(bandPullApartSpread(skeleton(standing()))).toBeCloseTo(1, 6);
+    const lms = skeleton(standing());
+    lms[7] = { ...lms[7], visibility: 0.1 };
+    expect(bandPullApartSpread(lms)).toBeNaN();
+    const narrow = { ...standing(), 11: [0.5, 0.3, 0] as [number, number, number], 12: [0.5, 0.3, 0] as [number, number, number] };
+    expect(bandPullApartSpread(skeleton(narrow))).toBeNaN();
+  });
+
+  it("highKneeElevationDifference is left minus right thigh elevation against trunk-up", () => {
+    expect(highKneeElevationDifference(skeleton(standing()))).toBeCloseTo(0, 6);
+    // Left knee driven to hip height: left elevation 0, right -1.
+    const drive = { ...standing(), 25: [0.2, 0.5, 0] as [number, number, number] };
+    expect(highKneeElevationDifference(skeleton(drive))).toBeCloseTo(1, 6);
+    const collapsed = { ...standing(), 11: [0.4, 0.5, 0] as [number, number, number], 12: [0.6, 0.5, 0] as [number, number, number] };
+    expect(highKneeElevationDifference(skeleton(collapsed))).toBeNaN();
+    const kneeOnHip = { ...standing(), 25: [0.4, 0.5, 0] as [number, number, number] };
+    expect(highKneeElevationDifference(skeleton(kneeOnHip))).toBeNaN();
+  });
+
+  it("torsoTwistOffset projects the hands on the shoulder line, signed", () => {
+    expect(torsoTwistOffset(skeleton(standing()))).toBeCloseTo(0, 6);
+    // Shoulder axis runs right(12) -> left(11), i.e. toward -x here; hands moved 0.1 toward +x.
+    const twisted = { ...standing(), 15: [0.5, 0.5, 0] as [number, number, number], 16: [0.7, 0.5, 0] as [number, number, number] };
+    expect(torsoTwistOffset(skeleton(twisted))).toBeCloseTo(-0.5, 6);
+    const narrow = { ...standing(), 11: [0.5, 0.3, 0] as [number, number, number], 12: [0.5, 0.3, 0] as [number, number, number] };
+    expect(torsoTwistOffset(skeleton(narrow))).toBeNaN();
+  });
+});
+
+describe("REP_SPECS", () => {
+  it("plans the browser extraction only for the six movements validated for it", () => {
+    const planned = Object.entries(REP_SPECS).filter(([, s]) => s.plan).map(([m]) => m).sort();
+    expect(planned).toEqual(["Bicep Curl", "Lunge", "Push-up", "Row", "Sit-up", "Squat"]);
+  });
+
+  // Pinned literally: `live` defaults to false, so a dropped `live: true` would silently stop a
+  // movement counting, and the golden test does not check this knob.
+  it("counts live only for the six original movements and Deadlift", () => {
+    const live = Object.entries(REP_SPECS).filter(([, s]) => s.live).map(([m]) => m).sort();
+    expect(live).toEqual(["Bicep Curl", "Deadlift", "Lunge", "Push-up", "Row", "Sit-up", "Squat"]);
+  });
+
+  it("repSpec ignores the prototype chain", () => {
+    expect(repSpec("toString")).toBeNull();
+    expect(repSpec("Deadlift")?.repStart).toBe("flexed");
   });
 });

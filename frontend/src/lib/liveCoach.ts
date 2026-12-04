@@ -18,9 +18,16 @@
 // WHY NOT repSegmentation.segmentReps. That one needs the whole clip: its hysteresis band is the
 // 5th/95th percentile of the finished signal. A rep that must be announced as it ends has no
 // finished signal, so this is a streaming state machine over the same per-movement rep signal
-// (repSignal.TS_REP_SIGNALS), with a band measured from the rep's own top and valley.
+// (repSignal.REP_SPECS), with a band measured from the rep's own top and valley.
+//
+// ONE SHAPE FOR EVERY MOVEMENT. Seven movements count live today (repSignal.RepSpec.live says
+// which and why the rest wait); all of them run this one machine. The machine wants "high at rest,
+// dips at the effort peak". Each movement's signal is oriented into that shape first (`liveOriented`): a `max`-polarity movement
+// is negated, a rectified one is folded with |x| first, and a `flexed` movement (Deadlift, which
+// rests on the floor) is flipped again — otherwise the counter would fire as the NEXT pull reaches
+// lockout, and the last rep of every set would never be counted.
 
-import { TS_REP_SIGNALS, VISIBILITY_THRESHOLD, type SignalLandmark } from "./repSignal";
+import { repSpec, VISIBILITY_THRESHOLD, type RepSpec, type SignalLandmark } from "./repSignal";
 
 export type LiveCueId = "shallow_depth" | "excessive_forward_lean";
 
@@ -38,13 +45,9 @@ export interface LiveCoach {
   push(landmarks: SignalLandmark[] | null | undefined, timeMs: number): LiveRepEvent | null;
 }
 
-/** Degrees the signal must fall below the rep's top before a descent counts as started. */
-export const ENTER_DROP_DEG = 25;
 /** Fraction of the excursion that must be recovered for the rep to count as finished
  *  (repSegmentation.EXIT_FRACTION, applied to this rep's own range). */
 export const EXIT_FRACTION = 0.65;
-/** repSegmentation.DEFAULT_MIN_REP_SECONDS: anything shorter is a landmark blip, not a rep. */
-export const MIN_REP_MS = 400;
 /** A rep in progress is abandoned when the body has been out of frame this long. */
 export const LOST_BODY_MS = 1500;
 const SMOOTH_WINDOW = 5;
@@ -97,10 +100,15 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** Movements whose reps can be counted live. Every entry of TS_REP_SIGNALS shares the one shape
- *  this machine assumes — an angle that is high at rest and dips at the effort peak. */
+/** Movements whose reps can be counted live (repSignal.RepSpec.live says why some cannot). */
 export function liveCoachSupports(movement: string): boolean {
-  return movement in TS_REP_SIGNALS;
+  return repSpec(movement)?.live === true;
+}
+
+/** The value the machine runs on: high at rest, low at the effort peak. */
+export function liveOriented(spec: Pick<RepSpec, "polarity" | "rectify" | "repStart">, raw: number): number {
+  const v = spec.rectify ? Math.abs(raw) : raw;
+  return (spec.polarity === "max") !== (spec.repStart === "flexed") ? -v : v;
 }
 
 /** Movements that also get form cues, not just a count. */
@@ -108,9 +116,17 @@ export function liveCoachHasCues(movement: string): boolean {
   return movement === "Squat";
 }
 
-export function createLiveCoach(movement: string): LiveCoach | null {
-  const signal = TS_REP_SIGNALS[movement];
-  if (!signal) return null;
+/**
+ * The live counter for `movement`, or null when it does not count live. How far the signal must
+ * leave the rep's rest end to start a rep is `spec.liveEnter`; anything shorter than
+ * `spec.minRepSeconds` is a landmark blip, not a rep.
+ *
+ * `spec` defaults to the movement's own; tests pass a copy with `live: true` to exercise the
+ * machine on a movement whose live count is held back.
+ */
+export function createLiveCoach(movement: string, spec: RepSpec | null = repSpec(movement)): LiveCoach | null {
+  if (!spec || !spec.live) return null;
+  const enterDrop = spec.liveEnter;
   const withCues = liveCoachHasCues(movement);
 
   const recent: number[] = [];
@@ -143,7 +159,7 @@ export function createLiveCoach(movement: string): LiveCoach | null {
 
   return {
     push(landmarks, timeMs) {
-      const raw = signal(landmarks);
+      const raw = liveOriented(spec, spec.signal(landmarks));
       if (!landmarks || !Number.isFinite(raw)) {
         // Walking out of frame mid-rep must not leave a descent open forever, nor let the stale
         // top define the next rep.
@@ -158,7 +174,7 @@ export function createLiveCoach(movement: string): LiveCoach | null {
 
       if (phase === "up") {
         top = Math.max(top, value);
-        if (top - value < ENTER_DROP_DEG) return null;
+        if (top - value < enterDrop) return null;
         phase = "down";
         valley = value;
         downStartedAt = timeMs;
@@ -182,7 +198,7 @@ export function createLiveCoach(movement: string): LiveCoach | null {
       if (value < valley + EXIT_FRACTION * (top - valley)) return null;
       phase = "up";
       top = value;
-      if (timeMs - downStartedAt < MIN_REP_MS) return null;
+      if (timeMs - downStartedAt < spec.minRepSeconds * 1000) return null;
 
       reps += 1;
       const cue = cueForRep();

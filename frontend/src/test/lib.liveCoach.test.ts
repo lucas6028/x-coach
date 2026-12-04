@@ -4,10 +4,11 @@ import {
   hipMinusKneeY,
   liveCoachHasCues,
   liveCoachSupports,
+  liveOriented,
   torsoLeanDeg,
   type LiveRepEvent,
 } from "../lib/liveCoach";
-import { avgKneeAngle, type SignalLandmark } from "../lib/repSignal";
+import { avgKneeAngle, repSpec, type SignalLandmark } from "../lib/repSignal";
 
 const FRAME_MS = 1000 / 30;
 
@@ -88,8 +89,16 @@ describe("liveCoach", () => {
     expect(liveCoachHasCues("Squat")).toBe(true);
     expect(liveCoachSupports("Push-up")).toBe(true);
     expect(liveCoachHasCues("Push-up")).toBe(false);
-    expect(liveCoachSupports("Deadlift")).toBe(false);
-    expect(createLiveCoach("Deadlift")).toBeNull();
+    expect(liveCoachSupports("Deadlift")).toBe(true);
+    expect(liveCoachHasCues("Deadlift")).toBe(false);
+    // Specs whose live count is held back (repSignal.RepSpec.live), and a non-movement.
+    for (const movement of [
+      "Leg Abduction", "High Knee", "Torso Twist", "Band Pull Apart", "Arm VW", "Arm Abduction",
+      "Overhead Press", "Shoulder Bridge", "Jumping Jacks", "toString",
+    ]) {
+      expect(liveCoachSupports(movement)).toBe(false);
+      expect(createLiveCoach(movement)).toBeNull();
+    }
   });
 
   it("counts each deep, upright rep as it finishes, with nothing to correct", () => {
@@ -180,5 +189,91 @@ describe("liveCoach", () => {
     const events = run(coach, [...rep(60), ...rep(60)]);
     expect(events.map((e) => e.rep)).toEqual([1, 2]);
     expect(events.every((e) => e.cue === null && !e.praise)).toBe(true);
+  });
+});
+
+describe("liveOriented: every movement into the one shape the machine counts", () => {
+  it("keeps a min-polarity extended signal as is (Squat: high standing, low at the bottom)", () => {
+    expect(liveOriented({ polarity: "min", rectify: false, repStart: "extended" }, 170)).toBe(170);
+  });
+
+  it("negates a max-polarity signal, so its peak becomes the valley", () => {
+    expect(liveOriented({ polarity: "max", rectify: false, repStart: "extended" }, 1.4)).toBe(-1.4);
+  });
+
+  it("folds a rectified signal before negating, so both swing directions are peaks", () => {
+    const spec = { polarity: "max", rectify: true, repStart: "extended" } as const;
+    expect(liveOriented(spec, -0.6)).toBe(-0.6);
+    expect(liveOriented(spec, 0.6)).toBe(-0.6);
+  });
+
+  it("flips a flexed signal, so the floor is the rest end and lockout the effort peak", () => {
+    expect(liveOriented({ polarity: "min", rectify: false, repStart: "flexed" }, 60)).toBe(-60);
+  });
+});
+
+/** Shoulders, hips, knees and ankles front-on, the hip angle (deadliftHipAngle) set to `hipDeg`. */
+function deadliftPose(hipDeg: number): SignalLandmark[] {
+  const lms: SignalLandmark[] = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.9 }));
+  const rad = (hipDeg * Math.PI) / 180;
+  const set = (i: number, x: number, y: number) => { lms[i] = { x, y, z: 0, visibility: 0.9 }; };
+  // The knee points straight down from the hip; the trunk sits `hipDeg` away from it.
+  set(23, 0.45, 0.5); set(24, 0.55, 0.5);
+  set(25, 0.45, 0.7); set(26, 0.55, 0.7);
+  set(27, 0.45, 0.9); set(28, 0.55, 0.9);
+  set(11, 0.45 + 0.25 * Math.sin(rad), 0.5 + 0.25 * Math.cos(rad));
+  set(12, 0.55 + 0.25 * Math.sin(rad), 0.5 + 0.25 * Math.cos(rad));
+  return lms;
+}
+
+/** Front-on jumping jack, ankle width over shoulder width = `ratio`. */
+function jackPose(ratio: number): SignalLandmark[] {
+  const lms: SignalLandmark[] = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.9 }));
+  const set = (i: number, x: number, y: number) => { lms[i] = { x, y, z: 0, visibility: 0.9 }; };
+  set(11, 0.4, 0.3); set(12, 0.6, 0.3);
+  set(23, 0.42, 0.5); set(24, 0.58, 0.5);
+  set(25, 0.5 - 0.05 * ratio, 0.7); set(26, 0.5 + 0.05 * ratio, 0.7);
+  set(27, 0.5 - 0.1 * ratio, 0.9); set(28, 0.5 + 0.1 * ratio, 0.9);
+  return lms;
+}
+
+/** A cosine excursion from `rest` to `peak` and back over `frames` frames. */
+function cycle(rest: number, peak: number, frames: number): number[] {
+  return Array.from({ length: frames }, (_, i) =>
+    rest + (peak - rest) * (1 - Math.cos((2 * Math.PI * i) / frames)) / 2);
+}
+
+describe("liveCoach beyond Squat", () => {
+  it("counts every Deadlift rep, the last one included, as the bar returns to the floor", () => {
+    // floor (60 deg) -> lockout (175) -> floor, three times. Unflipped, the counter would fire on
+    // the NEXT pull's lockout and the third rep would never count.
+    const hips = [...cycle(60, 175, 45), ...cycle(60, 175, 45), ...cycle(60, 175, 45), 60, 60, 60];
+    const events = run(createLiveCoach("Deadlift")!, hips.map(deadliftPose));
+    expect(events.map((e) => e.rep)).toEqual([1, 2, 3]);
+    expect(events.every((e) => e.cue === null)).toBe(true);
+  });
+
+  // The setup-posture trap that held Overhead Press and Shoulder Bridge back: standing tall (175)
+  // before crouching to the bar must not leave a phantom descent open that swallows the set.
+  it("counts Deadlift reps after the athlete stands, then crouches to the bar", () => {
+    const setup = [...Array(30).fill(175), ...cycle(175, 60, 60).slice(0, 30), ...Array(30).fill(60)];
+    const pulls = [...cycle(60, 175, 45), ...cycle(60, 175, 45), ...cycle(60, 175, 45), 60, 60, 60];
+    const events = run(createLiveCoach("Deadlift")!, [...setup, ...pulls].map(deadliftPose));
+    expect(events.map((e) => e.rep)).toEqual([1, 2, 3]);
+  });
+
+  // Jumping Jacks' live count is held back (repSignal.RepSpec.live); these exercise the machine on
+  // its ratio signal and dormant threshold, so turning it on starts from a tested counter.
+  const jacks = () => createLiveCoach("Jumping Jacks", { ...repSpec("Jumping Jacks")!, live: true })!;
+
+  it("counts Jumping Jacks on their ratio signal, peak = widest stance", () => {
+    const ratios = [...cycle(1, 2.2, 30), ...cycle(1, 2.2, 30), ...cycle(1, 2.2, 30), 1, 1];
+    const events = run(jacks(), ratios.map(jackPose));
+    expect(events.map((e) => e.rep)).toEqual([1, 2, 3]);
+  });
+
+  it("does not count a jumping-jack wobble smaller than the movement's own entry threshold", () => {
+    const ratios = [...cycle(1, 1.2, 30), ...cycle(1, 1.2, 30)];
+    expect(run(jacks(), ratios.map(jackPose))).toEqual([]);
   });
 });
