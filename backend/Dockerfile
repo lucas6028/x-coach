@@ -42,6 +42,18 @@ COPY requirements-docker.txt ./
 RUN python -m pip install --upgrade pip \
  && python -m pip install -r requirements-docker.txt
 
+# Bake the RAG embedding model (multilingual-e5-small, ~470 MB) into the image. /app/data is a
+# read-only mount in compose and Azure, and the backend scales to zero on Azure, so downloading
+# on first query would repeat on every cold start. Only rag_vector_db.py is copied (imported
+# standalone, it needs nothing else from src/), so this layer rebuilds only when that file
+# changes. HF_HUB_OFFLINE afterwards: the runtime loads from this cache and never phones home.
+ENV RAG_MODEL_CACHE_DIR=/opt/rag-models
+COPY src/knowledge/rag_vector_db.py /tmp/rag-warm/src/knowledge/rag_vector_db.py
+RUN cd /tmp/rag-warm/src/knowledge \
+ && python -c "import rag_vector_db as r; r.get_embedding_backend('multilingual-e5-small').embed_query('warmup')" \
+ && rm -rf /tmp/rag-warm
+ENV HF_HUB_OFFLINE=1
+
 COPY backend/ ./backend/
 COPY src/ ./src/
 
@@ -49,7 +61,7 @@ COPY src/ ./src/
 # must be writable by the runtime user even when nothing is mounted over /app/data.
 RUN useradd --create-home --uid 10001 xcoach \
  && mkdir -p /app/data/runtime/objects \
- && chown -R xcoach:xcoach /app/data
+ && chown -R xcoach:xcoach /app/data /opt/rag-models
 USER xcoach
 
 EXPOSE 8000
